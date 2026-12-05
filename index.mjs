@@ -1,4 +1,5 @@
-// magpie / OpenCode provider plugin: 星驰 (api.xingchiapi.com)
+// magpie / OpenCode provider plugin: Xingchi (api.xingchiapi.com)、
+// ChatflowsAI (ai.chatflowsai.com) 与 OmniAI (sub.omniai.cc)
 //
 // 三个网关特性必须在这里处理：
 //
@@ -24,6 +25,7 @@
 //    JWT 鉴权（不是 API key）。面板登录本身被 Cloudflare Turnstile 守着，
 //    无法程序化登录，只能由用户从浏览器里复制令牌过来（见下面的「网页令牌」）。
 
+import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -32,12 +34,10 @@ import { openBrowserSession } from "./browser.mjs"
 import { countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { inspectStreamTurnLimit } from "./stream-limits.mjs"
+import { SITES, resolveSite, siteAccount } from "./sites.mjs"
 
 const PROVIDER = "xingchi"
-const BASE_URL = "https://api.xingchiapi.com/v1"
-// 面板站点（浏览器登录用）
-const PANEL_SITE = "https://xingchiapi.com"
-const PANEL_LOGIN = `${PANEL_SITE}/login`
+const BASE_URL = SITES.xingchi.baseUrl
 
 // 网关放行的客户端 token（UA 的 "<token>/" 位置，实测）。
 const ALLOWED_UA_TOKENS = new Set([
@@ -302,69 +302,36 @@ function isActiveKey(key) {
   return status === "" || status === "active" || status === "enabled"
 }
 
-// 分组信息缓存：面板的分组（名字、倍率）是站点级的，各账号通用。
-// 有面板会话的账号会把分组信息放进这里；只有 API key 的账号（没有面板会话）
-// 等一下就能拿到，名字照样带倍率。
-let groupCache = null
-
-// 分组信息缓存放在 magpie 的配置目录里：magpie 的模型列举是串行的，只有 API key
-// 的账号会排在前面，它读文件就知道别的渠道叫什么、倍率多少。
-//
-// 不能放在插件自己旁边：magpie 每秒扫一遍按路径安装的插件目录，文件一动就判定
-// 宿主过期，把正在服务请求的插件宿主杀掉重启——正在传的上游连接因此被重置，
-// 请求报 502（ECONNRESET）。所以落在配置目录（宿主 cwd），那里不受影响。
-const GROUPS_FILE = "xingchi-groups.json"
-
-// magpie 传给插件的配置目录（input.directory / input.worktree 都是它）。
-let magpieDir = ""
-
-function groupsFilePath() {
-  if (!magpieDir) return null
-  return joinPath(magpieDir, GROUPS_FILE)
-}
-
-// 旧版本把缓存写在插件目录里：读它，是为了迁移过来而不是从头再列一遍。
-function legacyGroupsFilePath() {
-  try {
-    return joinPath(dirname(fileURLToPath(import.meta.url)), GROUPS_FILE)
-  } catch {
-    return null
-  }
-}
-
-// 写过的内容：内容没变就不写，免得白白动一次磁盘。
-let lastGroupCacheText = ""
-
-async function readGroupCache() {
-  const path = groupsFilePath()
-  const legacy = legacyGroupsFilePath()
-  for (const p of [path, legacy]) {
-    if (!p) continue
-    try {
-      const data = JSON.parse(await readFile(p, "utf8"))
-      if (data && typeof data === "object") return data
-    } catch {
-      // 没有或读不了：试下一个
-    }
-  }
-  return null
-}
-
-async function writeGroupCache(data) {
-  const path = groupsFilePath()
-  if (!path) return
-  let text
-  try {
-    text = JSON.stringify(data)
-  } catch {
-    return
-  }
-  if (text === lastGroupCacheText) return
-  try {
-    await writeFile(path, text, "utf8")
-    lastGroupCacheText = text
-  } catch {
-    // 写不了也不影响列模型
+// 分组缓存按网关和面板隔离，写在宿主配置目录，避免触发插件热重载。
+function createGroupStore(directory, baseUrl, panelBase) {
+  const legacy = baseUrl === BASE_URL && panelBase === panelBaseFrom(BASE_URL)
+  const suffix = createHash("sha256").update(`${baseUrl}\n${panelBase}`).digest("hex").slice(0, 24)
+  const filename = legacy ? "xingchi-groups.json" : `xingchi-groups-${suffix}.json`
+  const path = directory ? joinPath(directory, filename) : null
+  let lastText = ""
+  return {
+    async read() {
+      const oldPath = legacy ? joinPath(dirname(fileURLToPath(import.meta.url)), filename) : null
+      for (const p of [path, oldPath]) {
+        if (!p) continue
+        try {
+          const data = JSON.parse(await readFile(p, "utf8"))
+          if (data && typeof data === "object") return data
+        } catch {}
+      }
+      return null
+    },
+    async write(data) {
+      if (!path) return
+      try {
+        const text = JSON.stringify(data)
+        if (text === lastText) return
+        await writeFile(path, text, "utf8")
+        lastText = text
+      } catch {
+        // 缓存写入失败不影响列模型。
+      }
+    },
   }
 }
 
@@ -493,9 +460,9 @@ function ensureGroupKeys(panelBase, token, ua, primaryKey) {
 }
 
 // 某个 key 能用的模型
-async function listModelsForKey(key, ua) {
+async function listModelsForKey(baseUrl, key, ua) {
   try {
-    const res = await fetch(`${BASE_URL}/models`, {
+    const res = await fetch(`${baseUrl}/models`, {
       headers: { authorization: `Bearer ${key}`, "user-agent": ua },
       signal: AbortSignal.timeout(15000),
     })
@@ -766,13 +733,13 @@ function modelEntry(spec, id, toolCall = true) {
 
 // magpie 的 models 钩子读的是内部形状：推理能力在 capabilities 里，
 // 发给厂商的模型名在 api.id 里。形状不对，magpie 会当成"这个模型不推理"。
-function wireEntry(entry, { apiId, name, rate, reasoning = true } = {}) {
+function wireEntry(entry, { apiId, name, rate, baseUrl, reasoning = true } = {}) {
   const claude = isClaudeModel(entry.id)
   const out = {
     ...entry,
     id: apiId ?? entry.id,
     name: name ?? entry.name,
-    api: { id: apiId ?? entry.id, url: BASE_URL, npm: claude ? "@ai-sdk/anthropic" : "@ai-sdk/openai" },
+    api: { id: apiId ?? entry.id, url: baseUrl, npm: claude ? "@ai-sdk/anthropic" : "@ai-sdk/openai" },
     capabilities: {
       temperature: true,
       reasoning,
@@ -908,6 +875,7 @@ async function persistPanelSession(input, auth, renewed) {
         : {
             type: "api",
             key: apiKeyOf(auth),
+            ...(auth?.accountId ? { accountId: auth.accountId } : {}),
             metadata: {
               ...(auth?.metadata ?? {}),
               accessToken: renewed.accessToken,
@@ -921,14 +889,14 @@ async function persistPanelSession(input, auth, renewed) {
 }
 
 // 浏览器登录：起一个浏览器窗口，用户正常登录，插件用 CDP 取回面板令牌。
-async function browserAuthorize({ panelBase, userAgent }) {
-  const session = await openBrowserSession(PANEL_LOGIN, {
-    targetPrefix: `${PANEL_SITE}/`,
+async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
+  const session = await openBrowserSession(`${loginSite}/login`, {
+    targetPrefix: `${loginSite}/`,
   })
   return {
     url: "",
     instructions:
-      "在刚打开的浏览器窗口里登录星驰（xingchiapi.com），登录完插件会自动接手。",
+      `在刚打开的浏览器窗口里登录 ${name}（${new URL(loginSite).host}），登录完插件会自动接手。`,
     method: "auto",
     opened: true,
     callback: async () => {
@@ -1071,23 +1039,23 @@ export const _internal = {
   DEFAULT_UA,
 }
 
-export const XingchiPlugin = async (input, options) => {
-  // magpie 的配置目录：分组缓存放在那里，插件目录不能放（见 GROUPS_FILE 那段）。
-  magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
-  const baseUrl = options?.baseUrl ?? BASE_URL
-  // 面板地址默认跟着网关走（同一个主机的 /api/v1），也可以单独配。
-  const panelBase = options?.panelBaseUrl ?? panelBaseFrom(baseUrl)
+function createSitePlugin(input, options, site, turnLimits) {
+  const magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
+  const baseUrl = String(options?.baseUrl ?? site.baseUrl).replace(/\/+$/, "")
+  const panelBase = String(options?.panelBaseUrl ?? panelBaseFrom(baseUrl)).replace(/\/+$/, "")
+  const loginSite = options?.panelBaseUrl ? panelBase : site.panelSite
   // Responses 可选预设 UA；Claude 请求沿用真实客户端发送的 UA。
   const userAgent = resolveUserAgent(options?.userAgent)
   const historyPacking = options?.historyPacking !== false
-  const turnLimits = createTurnLimitCache(magpieDir)
+  const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
+  let groupCache = null
   const groupRoutes = new Map()
 
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
-        name: "星驰 Xingchi",
+        name: site.id === "xingchi" ? "Xingchi / ChatflowsAI / OmniAI" : site.name,
         npm: "@ai-sdk/openai", // OpenAI Responses
         api: baseUrl,
         models: Object.fromEntries(Object.entries(MODELS).map(([id, spec]) => [id, modelEntry(spec, id)])),
@@ -1101,19 +1069,30 @@ export const XingchiPlugin = async (input, options) => {
           // 点一下就能登录：起一个浏览器窗口让用户正常登录，
           // 插件用 CDP 把面板的会话令牌取回来。
           type: "oauth",
-          label: "Xingchi 浏览器登录（可自动签到）",
-          authorize: () => browserAuthorize({ panelBase, userAgent }),
+          label: `${site.name} 浏览器登录（可自动签到）`,
+          authorize: async () => {
+            const login = await browserAuthorize({ panelBase, userAgent, loginSite, name: site.name })
+            return { ...login, callback: async () => siteAccount(await login.callback(), site) }
+          },
         },
         {
           type: "api",
-          label: "Xingchi API key",
+          label: `${site.name} API key`,
           placeholder: "sk-…",
+          ...(site.id === "xingchi" ? {} : {
+            prompts: [{ type: "password", key: "apiKey", message: `${site.name} API key`, placeholder: "sk-…" }],
+            async authorize(inputs) {
+              const key = String(inputs?.apiKey ?? "").trim()
+              if (!key) return { type: "failed", error: "缺少 API key" }
+              return siteAccount({ type: "success", key }, site)
+            },
+          }),
         },
         {
           // 网页令牌方式：签到需要面板的 JWT，API key 干不了这事。
           // 面板登录被 Turnstile 守着，只能让用户从浏览器里复制令牌。
           type: "api",
-          label: "Xingchi 网页令牌（可自动签到）",
+          label: `${site.name} 网页令牌（可自动签到）`,
           prompts: [
             {
               type: "password",
@@ -1190,12 +1169,12 @@ export const XingchiPlugin = async (input, options) => {
                 models: {},
                 primary: primaryGroup,
               }
-              await writeGroupCache(groupCache)
+              await groupStore.write(groupCache)
             } catch {
               // 拿不到分组就不分组
             }
 
-            return {
+            return siteAccount({
               type: "success",
               key,
               accountId: email,
@@ -1206,7 +1185,7 @@ export const XingchiPlugin = async (input, options) => {
                 groupKeys,
                 primaryGroup,
               },
-            }
+            }, site)
           },
         },
       ],
@@ -1231,7 +1210,7 @@ export const XingchiPlugin = async (input, options) => {
             headers: { authorization: `Bearer ${key}`, "user-agent": ua },
             signal: AbortSignal.timeout(15000),
           })
-          if (!res.ok) return { error: `星驰 answered ${res.status}`, windows: [] }
+          if (!res.ok) return { error: `${site.name} answered ${res.status}`, windows: [] }
           const u = await res.json()
 
           const quota = u?.quota ?? {}
@@ -1322,7 +1301,7 @@ export const XingchiPlugin = async (input, options) => {
           return {
             outcome: "ineligible",
             message:
-              "该账号没有网页会话令牌，无法自动签到。请用「Xingchi 浏览器登录」或「网页令牌」方式登录。",
+              `该账号没有网页会话令牌，无法自动签到。请用「${site.name} 浏览器登录」或「网页令牌」方式登录。`,
           }
         }
 
@@ -1339,7 +1318,7 @@ export const XingchiPlugin = async (input, options) => {
           if (!renewed) {
             return {
               outcome: "failed",
-              message: "网页会话已过期，请重新登录（magpie plugin login xingchi）",
+              message: `${site.name} 网页会话已过期，请运行 magpie plugin login xingchi 并选择该站点重新登录`,
             }
           }
           token = renewed.accessToken
@@ -1475,7 +1454,7 @@ export const XingchiPlugin = async (input, options) => {
                   const group = marked?.group ?? routing.modelGroups?.[parsed?.model]
                   const groupKey = routing.groupKeys?.[group]
                   if (group && !groupKey) {
-                    return Response.json({ error: { code: "group_key_unavailable", message: "The API key for this Xingchi model group is unavailable. Refresh the model list or sign in again." } }, { status: 503 })
+                    return Response.json({ error: { code: "group_key_unavailable", message: `The API key for this ${site.name} model group is unavailable. Refresh the model list or sign in again.` } }, { status: 503 })
                   }
                   if (groupKey) {
                     if (headers.has("x-api-key")) headers.set("x-api-key", groupKey)
@@ -1606,7 +1585,7 @@ export const XingchiPlugin = async (input, options) => {
                 models: {},
                 primary,
               }
-              await writeGroupCache(groupCache)
+              await groupStore.write(groupCache)
               const out = {}
               const toolProbes = []
               const modelGroup = new Map()
@@ -1628,7 +1607,7 @@ export const XingchiPlugin = async (input, options) => {
               for (const g of orderedGroups) {
                 const gkey = groupKeys[g.id]
                 if (!gkey) continue
-                const rows = await listModelsForKey(gkey, ua)
+                const rows = await listModelsForKey(baseUrl, gkey, ua)
                 for (const row of rows) {
                   const id = row?.id
                   if (!id || id.startsWith("gpt-image") || Object.hasOwn(out, id)) continue
@@ -1650,7 +1629,7 @@ export const XingchiPlugin = async (input, options) => {
                           tool_call: true,
                           modalities: { input: ["text"] },
                         },
-                    { apiId: entryId, name, rate: g.rate, reasoning: spec !== undefined },
+                    { apiId: entryId, name, rate: g.rate, baseUrl, reasoning: spec !== undefined },
                   )
                   out[entryId] = entry
                   toolProbes.push({ id, key: gkey, entry })
@@ -1663,7 +1642,7 @@ export const XingchiPlugin = async (input, options) => {
                 groupCache.models = Object.fromEntries(modelGroup)
                 groupCache.primary = primary
               }
-              await writeGroupCache(groupCache)
+              await groupStore.write(groupCache)
 
               // 各分组可能连接不同上游，同名模型也必须用各自的 key 探测。
               await mapWithLimit(toolProbes, 4, async ({ id, key: pkey, entry }) => {
@@ -1689,7 +1668,7 @@ export const XingchiPlugin = async (input, options) => {
 
         // 没有面板会话的账号：它只有一把 key，只能用自己那把 key 能服务的模型，
         // 但分组的名字和倍率是站点级的，从缓存里取，名字照样带倍率。
-        const cache = groupCache ?? (await readGroupCache())
+        const cache = groupCache ?? (await groupStore.read())
         let data
         try {
           const res = await fetch(`${baseUrl}/models`, {
@@ -1728,7 +1707,7 @@ export const XingchiPlugin = async (input, options) => {
                   tool_call: true,
                   modalities: { input: ["text"] },
                 },
-            { apiId: id, name, rate: group?.rate, reasoning: spec !== undefined },
+            { apiId: id, name, rate: group?.rate, baseUrl, reasoning: spec !== undefined },
           )
           out[id] = entry
         }
@@ -1749,6 +1728,53 @@ export const XingchiPlugin = async (input, options) => {
 
         return out
       },
+    },
+  }
+}
+
+export const XingchiPlugin = async (input, options = {}) => {
+  const directory = String(input?.directory ?? input?.worktree ?? "").trim()
+  const turnLimits = createTurnLimitCache(directory)
+  // 旧版地址选项只作用于星驰账号，不能把其他站点的凭据转发过去。
+  const { baseUrl, panelBaseUrl, ...sharedOptions } = options
+  const plugins = Object.fromEntries(Object.values(SITES).map(site => [
+    site.id, createSitePlugin(input, site.id === "xingchi" ? options : sharedOptions, site, turnLimits),
+  ]))
+  const forAuth = auth => plugins[resolveSite(auth?.metadata?.site).id]
+  const primary = plugins.xingchi
+  const withAuth = async (getAuth, method) => {
+    const auth = await getAuth()
+    return forAuth(auth).auth[method](async () => auth)
+  }
+  return {
+    ...primary,
+    auth: {
+      ...primary.auth,
+      methods: Object.values(plugins).flatMap(plugin => plugin.auth.methods),
+      usage: getAuth => withAuth(getAuth, "usage"),
+      checkin: getAuth => withAuth(getAuth, "checkin"),
+      async refresh(auth) {
+        const renewed = await forAuth(auth).auth.refresh(auth)
+        if (!renewed.access || resolveSite(auth?.metadata?.site).id === "xingchi") return renewed
+        return {
+          ...renewed,
+          accountId: emailOf(auth),
+          metadata: { ...auth.metadata, panelToken: renewed.panelToken, refreshToken: renewed.refresh },
+        }
+      },
+      async loader(getAuth) {
+        const auth = await getAuth()
+        const plugin = forAuth(auth)
+        return plugin.auth.loader(async () => {
+          const current = await getAuth()
+          if (forAuth(current) !== plugin) throw new Error("账号站点已变更，请重新加载供应商")
+          return current
+        })
+      },
+    },
+    provider: {
+      ...primary.provider,
+      models: (provider, context = {}) => forAuth(context.auth).provider.models(provider, context),
     },
   }
 }

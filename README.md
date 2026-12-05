@@ -1,6 +1,15 @@
 # magpie-plugin-xingchi
 
-星驰 API 网关（<https://api.xingchiapi.com>）的 magpie / OpenCode 供应商插件。
+星驰、ChatflowsAI 与 OmniAI 编程网关的 magpie / OpenCode 供应商插件。
+
+| 站点 | API 网关 | 账号面板 |
+| --- | --- | --- |
+| Xingchi（星驰） | <https://api.xingchiapi.com> | <https://xingchiapi.com> |
+| ChatflowsAI | <https://ai.chatflowsai.com> | <https://ai.chatflowsai.com> |
+| OmniAI | <https://sub.omniai.cc> | <https://sub.omniai.cc> |
+
+三个站点共用 Responses 协议适配与动态对话限制处理。下面带日期的线上实测记录来自星驰，
+不代表另外两个站点也已完成真实账号验证；新站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
 三件网关特有的事：**User-Agent 白名单**、**Responses 协议改写**和**每日签到**。
@@ -8,8 +17,8 @@
 ## 安装
 
 ```sh
-magpie plugin add postdare/magpie-plugin-xingchi   # 从 GitHub 装
-magpie plugin login xingchi                        # 选一种登录方式
+magpie plugin add kaipol/magpie-plugin-xingchi      # 从 GitHub 装
+magpie plugin login xingchi                        # 选目标站点与登录方式
 magpie provider test xingchi                       # 冒烟
 magpie quota                                       # 看额度
 ```
@@ -20,11 +29,25 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-xingchi
 ```
 
-之后模型以 `xingchi/gpt-5.6` 这样的 id 出现。
+之后模型仍以 `xingchi/gpt-5.6` 这样的 id 出现。为兼容已有配置，三个站点共用 `xingchi`
+供应商入口；在登录方式列表里选择目标站点，再选择浏览器、API key 或网页令牌登录。
+ChatflowsAI 和 OmniAI 的账号会保存站点标记，同一邮箱在不同站点不会互相覆盖。
+没有站点标记的旧账号继续按星驰处理，无需重新登录。
+
+浏览器登录会打开所选站点的 `/login`，每次使用独立的临时 profile。新站点的网页令牌格式
+与下文相同，需从对应站点获取；只有 API key 时选择该站点的「API key」方式。
+用量、签到、续期、分组模型列表和请求转发都会跟随账号的站点。
+
+`userAgent`、`historyPacking` 等通用选项作用于三个站点。旧版的 `baseUrl`、`panelBaseUrl`
+只覆盖星驰地址，不会把 ChatflowsAI 或 OmniAI 的账号改道到这个地址。
+浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
+动态轮次和模型回复预算继续按实际网关、key 和模型分别缓存，分组缓存也按站点隔离。
+Codex 续接钩子会读取各账号站点和实际模型分组的观察值。
 
 ## 三种登录方式
 
-`magpie plugin login xingchi` 会让你选：
+`magpie plugin login xingchi` 会列出三个站点各自的三种登录方式。下面以 Xingchi 为例，
+其他站点选择相同方式时使用各自的账号和凭据：
 
 | 方式 | 怎么填 | 能用模型 | 能自动签到 |
 | --- | --- | --- | --- |
@@ -87,20 +110,21 @@ Cloudflare Turnstile 挡着，程序化提交会被拒（`turnstile verification
 magpie plugin login xingchi   # 再来一次，用另一个账号登录
 ```
 
-插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie，所以不同邮箱的
-登录会被存成不同账号，在供应商页和路由组里可以分别选、分别签到、分别看额度。
-用同一个邮箱重复登录则是替换掉原账号。
+插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie，并在标识前加上站点前缀，
+所以不同邮箱、不同站点的登录会被存成不同账号，在供应商页和路由组里可以分别选、
+分别签到、分别看额度。同一站点用同一个邮箱重复登录则是更新原账号；不同站点互不覆盖。
+没有站点标记的旧账号继续按星驰处理。
 
 ### 专属额度
 
-通过「Xingchi 浏览器登录」或「Xingchi 网页令牌」登录后，可在账号用量卡片查看专属额度。只用 API key 登录的账号无法读取专属额度。
+通过所选站点的「浏览器登录」或「网页令牌」登录后，可在账号用量卡片查看专属额度。只用 API key 登录的账号无法读取专属额度。
 
 ### 每日签到
 
 签到走 magpie 的 `auth.checkin` 钩子：开了签到开关后，magpie 每个北京日为每个
 已登录账号调一次，结果显示在账号的用量卡片和设置里。
 
-**取令牌**：先在浏览器登录 <https://xingchiapi.com/dashboard>，然后在控制台执行
+**取令牌**：先在浏览器登录目标站点的面板（以 Xingchi 为例：<https://xingchiapi.com/dashboard>），然后在控制台执行
 
 ```js
 copy(JSON.stringify({
@@ -114,7 +138,7 @@ copy(JSON.stringify({
 插件会用会话去面板的 `/api/v1/keys` 里自动挑一把现成的，没有就建一把。
 
 ```sh
-magpie plugin login xingchi   # 选「Xingchi 网页令牌」
+magpie plugin login xingchi   # 选目标站点的「网页令牌」
 ```
 
 之后：
@@ -400,7 +424,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 
 #### Codex 自动续接（可选）
 
-打开 **插件 → 已安装 → 星驰 Xingchi → 选项**。如果有多份星驰插件，选 Magpie 正在使用的那份；
+打开 **插件 → 已安装 → Xingchi / ChatflowsAI / OmniAI → 选项**。如果有多份本插件，选 Magpie 正在使用的那份；
 使用下方钩子时，脚本也应来自同一份以本地绝对路径登记的插件。
 
 | 选项 | 默认值 | 用途 |
@@ -430,7 +454,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 至少为 2，避免交接自身的第一轮再次触发交接；上限为 1 时不自动续接。
 例如上限为 20 时，达到 15 回合后，在回复结束时创建一个新的
 Codex 会话，沿用当前会话的工作目录和 Magpie 模型路由，发出一条带交接资料的消息。新会话以只读权限启动，
-交接回复只整理状态并等待下一条用户指令。交接完成后，标题会设为 `星驰续接 · YYYY-MM-DD HH:mm:ss`
+交接回复只整理状态并等待下一条用户指令。交接完成后，标题会设为 `网关续接 · YYYY-MM-DD HH:mm:ss`
 （北京时间），脚本会请求 Codex 桌面端打开新会话。若只想创建，可关闭 `codexAutoOpen`，或在钩子命令末尾加 `--no-open`。
 没有桌面端或打不开时，仍可执行提示中的 `codex resume <会话ID>`。需要编辑文件时，在新会话中选择相应权限。
 
@@ -508,8 +532,8 @@ Codex 会话，沿用当前会话的工作目录和 Magpie 模型路由，发出
 dedicated`），账号没有那笔余额时列出来也是 503，所以名字后面会加「（余额不足）」，
 渠道仍然列出来（你能看到有哪些渠道），但别去选它。
 
-分组信息缓存在插件旁边的 `xingchi-groups.json`：只有 API key 的账号没有面板会话，
-读这份缓存才能标出倍率。
+分组信息缓存在 Magpie 配置目录中：星驰默认地址保留 `xingchi-groups.json`，其他站点或自定义
+地址使用带网关／面板地址哈希的文件名。只有 API key 的账号没有面板会话，读取对应站点缓存标出倍率。
 
 ## 模型
 
@@ -588,6 +612,7 @@ xhigh / max（magpie 还会自己加一个 ultra，它发出去时按 max 处理
 ## 自行测试
 
 ```sh
-bun test                                        # 离线：协议、动态上限、历史合并、流式错误、续接、认证、签到及冒烟判定
-XINGCHI_API_KEY=sk-… bun run scripts/smoke.mjs   # 打真实网关
+bun test                                             # 离线：协议、动态上限、历史合并、流式错误、多站点隔离、续接、认证、签到及冒烟判定
+MAGPIE_API_KEY=sk-… bun run scripts/smoke.mjs        # 打真实网关，默认星驰
+MAGPIE_API_KEY=sk-… bun run scripts/smoke.mjs omniai # 指定站点：xingchi / chatflowsai / omniai
 ```

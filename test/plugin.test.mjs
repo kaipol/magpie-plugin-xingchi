@@ -600,10 +600,13 @@ test("checkin 钩子也认 oauth 型账号", async () => {
   }
 })
 
-test("三种登录方式都在 methods 里", async () => {
+test("三个站点分别提供三种登录方式，保留星驰方法顺序", async () => {
   const plugin = await XingchiPlugin({}, {})
   const labels = plugin.auth.methods.map((m) => m.label)
-  expect(labels.length).toBe(3)
+  expect(labels.length).toBe(9)
+  expect(labels.slice(0, 3).every(label => label.startsWith("Xingchi"))).toBe(true)
+  expect(labels.slice(3, 6).every(label => label.startsWith("ChatflowsAI"))).toBe(true)
+  expect(labels.slice(6).every(label => label.startsWith("OmniAI"))).toBe(true)
   expect(labels[0]).toContain("浏览器登录")
   expect(plugin.auth.methods[0].type).toBe("oauth")
   expect(plugin.auth.methods[0].authorize).toBeDefined()
