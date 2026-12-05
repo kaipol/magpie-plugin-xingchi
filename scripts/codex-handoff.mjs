@@ -7,7 +7,7 @@ import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { createTurnLimitCache, isTurnLimit, turnLimitScope } from "../turn-limits.mjs"
-import { resolveSite } from "../sites.mjs"
+import { SITES, resolveSite } from "../sites.mjs"
 
 const ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 const runFile = promisify(execFile)
@@ -168,21 +168,25 @@ export async function readMagpieOptions(configFile, pluginDirectory) {
   return {}
 }
 
-export async function readHandoffTurnLimit(model, directory, baseUrl = "https://api.xingchiapi.com/v1") {
-  const routed = typeof model === "string" ? model.match(/^xingchi\/(.+)$/) : null
+const ROUTED_MODEL = /^(xingchi|chatflowsai|omniai)\/(.+)$/
+
+export async function readHandoffTurnLimit(model, directory, baseUrl = SITES.xingchi.baseUrl) {
+  const routed = typeof model === "string" ? model.match(ROUTED_MODEL) : null
   if (!routed) return undefined
+  const provider = routed[1]
   let accounts
   try { accounts = JSON.parse(await readFile(join(directory, "plugin-auth.json"), "utf8")) } catch { return undefined }
-  const marked = routed[1].match(/^(.*)-g(\d+)$/)
-  const apiModel = marked?.[1] ?? routed[1]
+  const marked = routed[2].match(/^(.*)-g(\d+)$/)
+  const apiModel = marked?.[1] ?? routed[2]
   const cache = createTurnLimitCache(directory)
   const limits = []
   for (const [id, account] of Object.entries(accounts ?? {})) {
-    if (id !== "xingchi" && !id.startsWith("xingchi#")) continue
+    if (id !== provider && !id.startsWith(`${provider}#`)) continue
     const primary = account?.key ?? account?.access ?? account?.metadata?.apiKey ?? ""
     if (!primary) continue
     let site
-    try { site = resolveSite(account?.metadata?.site) } catch { continue }
+    // 旧版合并供应商的账号仍在 xingchi 下，按 metadata.site 找实际站点。
+    try { site = resolveSite(account?.metadata?.site ?? provider) } catch { continue }
     const group = marked?.[2] ?? account.metadata?.modelGroups?.[apiModel]
     const key = group ? account.metadata?.groupKeys?.[group] : primary
     if (!key) continue
@@ -196,7 +200,7 @@ export async function readHandoffTurnLimit(model, directory, baseUrl = "https://
 export async function runHandoff(event, { mode, project, stateDir, connect = appServer, openThread,
   getTurnLimit = async () => undefined }) {
   if (mode === "off" || event?.hook_event_name !== "Stop" || event.stop_hook_active ||
-      !ID.test(event.session_id ?? "") || typeof event.model !== "string" || !event.model.startsWith("xingchi/") ||
+      !ID.test(event.session_id ?? "") || typeof event.model !== "string" || !ROUTED_MODEL.test(event.model) ||
       typeof event.cwd !== "string" || !isAbsolute(event.cwd) || typeof event.transcript_path !== "string" ||
       !isAbsolute(event.transcript_path)) return {}
   const cwd = await realpath(event.cwd)

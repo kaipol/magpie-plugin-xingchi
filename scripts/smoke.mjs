@@ -4,8 +4,14 @@
 //
 // 模型不写死：网关的账号池会变（今天能用的模型明天可能就不在池子里了），
 // 所以先拉实时清单，再挑一个当前可用的模型来测。
-import { XingchiPlugin } from "../index.mjs"
+import { ChatflowsAIPlugin, OmniAIPlugin, XingchiPlugin } from "../index.mjs"
 import { resolveSite } from "../sites.mjs"
+
+const PLUGINS = {
+  xingchi: XingchiPlugin,
+  chatflowsai: ChatflowsAIPlugin,
+  omniai: OmniAIPlugin,
+}
 
 let site
 try {
@@ -23,12 +29,12 @@ if (!KEY) {
 const BASE = site.baseUrl
 const auth = { type: "api", key: KEY, metadata: { site: site.id } }
 
-const hooks = await XingchiPlugin({ client: {} }, {})
+const hooks = await PLUGINS[site.id]({ client: {} }, {})
 
 const cfg = {}
 await hooks.config(cfg)
-const provider = cfg.provider.xingchi
-console.log("provider:", "xingchi", provider.name, provider.npm)
+const provider = cfg.provider[site.id]
+console.log("provider:", site.id, provider.name, provider.npm)
 console.log("site:", site.name, BASE)
 console.log("静态兜底清单:", Object.keys(provider.models).length, "个")
 

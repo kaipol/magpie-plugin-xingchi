@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { _internal, XingchiPlugin } from "../index.mjs"
+import { ChatflowsAIPlugin, OmniAIPlugin, _internal, XingchiPlugin } from "../index.mjs"
 import {
   browserArgs,
   browserProfileDir,
@@ -600,18 +600,27 @@ test("checkin 钩子也认 oauth 型账号", async () => {
   }
 })
 
-test("三个站点分别提供三种登录方式，保留星驰方法顺序", async () => {
-  const plugin = await XingchiPlugin({}, {})
-  const labels = plugin.auth.methods.map((m) => m.label)
-  expect(labels.length).toBe(9)
-  expect(labels.slice(0, 3).every(label => label.startsWith("Xingchi"))).toBe(true)
-  expect(labels.slice(3, 6).every(label => label.startsWith("ChatflowsAI"))).toBe(true)
-  expect(labels.slice(6).every(label => label.startsWith("OmniAI"))).toBe(true)
-  expect(labels[0]).toContain("浏览器登录")
-  expect(plugin.auth.methods[0].type).toBe("oauth")
-  expect(plugin.auth.methods[0].authorize).toBeDefined()
-  // 浏览器登录没有 prompts（自己开浏览器），另外两种有
-  expect(plugin.auth.methods[0].prompts).toBeUndefined()
+test("三个站点各自是独立供应商，各提供三种登录方式", async () => {
+  for (const [factory, id, name] of [
+    [XingchiPlugin, "xingchi", "Xingchi"],
+    [ChatflowsAIPlugin, "chatflowsai", "ChatflowsAI"],
+    [OmniAIPlugin, "omniai", "OmniAI"],
+  ]) {
+    const plugin = await factory({}, {})
+    const cfg = {}
+    await plugin.config(cfg)
+    expect(Object.keys(cfg.provider)).toEqual([id])
+    expect(plugin.auth.provider).toBe(id)
+    expect(plugin.provider.id).toBe(id)
+    const labels = plugin.auth.methods.map((m) => m.label)
+    expect(labels.length).toBe(3)
+    expect(labels.every(label => label.startsWith(name))).toBe(true)
+    expect(labels[0]).toContain("浏览器登录")
+    expect(plugin.auth.methods[0].type).toBe("oauth")
+    expect(plugin.auth.methods[0].authorize).toBeDefined()
+    // 浏览器登录没有 prompts（自己开浏览器），另外两种有
+    expect(plugin.auth.methods[0].prompts).toBeUndefined()
+  }
 })
 
 

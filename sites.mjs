@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto"
-
 export const SITES = Object.freeze({
   xingchi: Object.freeze({
     id: "xingchi",
@@ -43,10 +41,5 @@ export function resolveSite(id = "xingchi") {
 
 export function siteAccount(result, site) {
   if (result?.type !== "success" || site.id === "xingchi") return result
-  const identity = result.accountId || createHash("sha256").update(result.key ?? result.access).digest("hex")
-  return {
-    ...result,
-    accountId: `${site.id}:${identity}`,
-    metadata: { ...result.metadata, site: site.id },
-  }
+  return { ...result, metadata: { ...result.metadata, site: site.id } }
 }

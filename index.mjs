@@ -36,7 +36,6 @@ import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } 
 import { inspectStreamTurnLimit } from "./stream-limits.mjs"
 import { SITES, resolveSite, siteAccount } from "./sites.mjs"
 
-const PROVIDER = "xingchi"
 const BASE_URL = SITES.xingchi.baseUrl
 
 // 网关放行的客户端 token（UA 的 "<token>/" 位置，实测）。
@@ -536,11 +535,11 @@ function groupKeysOf(auth) {
 }
 
 // 把每组一把 key 记到账号里，loader 才知道请求该用哪把。
-async function saveGroupKeys(input, auth, groupKeys, primary, modelGroups) {
+async function saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId) {
   try {
     const metadata = { ...(auth?.metadata ?? {}), groupKeys, primaryGroup: primary, modelGroups }
     await input?.client?.auth?.set?.({
-      path: { id: PROVIDER },
+      path: { id: providerId },
       body: { ...auth, metadata },
     })
   } catch {
@@ -889,7 +888,7 @@ async function mapWithLimit(items, limit, fn) {
 }
 
 // 换到新的面板会话后，把新令牌写回账号。写不进去也不影响本次签到。
-async function persistPanelSession(input, auth, renewed) {
+async function persistPanelSession(input, auth, renewed, providerId) {
   try {
     const body =
       auth?.type === "oauth"
@@ -916,7 +915,7 @@ async function persistPanelSession(input, auth, renewed) {
               refreshToken: renewed.refreshToken,
             },
           }
-    await input?.client?.auth?.set?.({ path: { id: PROVIDER }, body })
+    await input?.client?.auth?.set?.({ path: { id: providerId }, body })
   } catch {
     // 忽略
   }
@@ -976,7 +975,7 @@ async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
 }
 
 // 面板数据只用于账号卡片展示，不参与路由。
-async function readPanelUsageWindows(input, auth, panelBase, ua, site) {
+async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerId) {
   const token = String(panelTokenOf(auth) ?? "").trim()
   if (!token) return []
 
@@ -994,7 +993,7 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site) {
   if (profile?.status === 401 && !signal.aborted) {
     const renewed = await refreshPanelSession(panelBase, refreshTokenOf(auth), ua, signal)
     if (renewed) {
-      await persistPanelSession(input, auth, renewed)
+      await persistPanelSession(input, auth, renewed, providerId)
       const [nextCheckin, nextProfile] = await Promise.all([
         checkin?.ok ? checkin : readCheckin(renewed.accessToken),
         read("/user/profile", renewed.accessToken),
@@ -1093,7 +1092,7 @@ export const _internal = {
   DEFAULT_UA,
 }
 
-function createSitePlugin(input, options, site, turnLimits) {
+function createSitePlugin(input, options, site, turnLimits, providerId = site.id) {
   const magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
   const baseUrl = String(options?.baseUrl ?? site.baseUrl).replace(/\/+$/, "")
   const panelBase = String(options?.panelBaseUrl ?? panelBaseFrom(baseUrl)).replace(/\/+$/, "")
@@ -1108,8 +1107,8 @@ function createSitePlugin(input, options, site, turnLimits) {
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
-      cfg.provider[PROVIDER] ??= {
-        name: site.id === "xingchi" ? "Xingchi / ChatflowsAI / OmniAI" : site.name,
+      cfg.provider[site.id] ??= {
+        name: site.name,
         npm: "@ai-sdk/openai", // OpenAI Responses
         api: baseUrl,
         models: Object.fromEntries(Object.entries(MODELS).map(([id, spec]) => [id, modelEntry(spec, id)])),
@@ -1117,7 +1116,7 @@ function createSitePlugin(input, options, site, turnLimits) {
     },
 
     auth: {
-      provider: PROVIDER,
+      provider: site.id,
       methods: [
         {
           // 点一下就能登录：起一个浏览器窗口让用户正常登录，
@@ -1332,7 +1331,7 @@ function createSitePlugin(input, options, site, turnLimits) {
             windows.push({ name: "今日消费", display: bits.join(" · "), aside: true })
           }
 
-          windows.push(...await readPanelUsageWindows(input, auth, panelBase, ua, site))
+          windows.push(...await readPanelUsageWindows(input, auth, panelBase, ua, site, providerId))
 
           const out = { plan: u?.planName ?? u?.mode ?? null, windows }
 
@@ -1382,7 +1381,7 @@ function createSitePlugin(input, options, site, turnLimits) {
             }
           }
           token = renewed.accessToken
-          await persistPanelSession(input, auth, renewed)
+          await persistPanelSession(input, auth, renewed, providerId)
           try {
             state = await readState(token)
           } catch (err) {
@@ -1677,7 +1676,7 @@ function createSitePlugin(input, options, site, turnLimits) {
     },
 
     provider: {
-      id: PROVIDER,
+      id: site.id,
       async models(provider, { auth } = {}) {
         const key = apiKeyOf(auth)
         if (!key) return provider.models
@@ -1775,7 +1774,7 @@ function createSitePlugin(input, options, site, turnLimits) {
 
               const modelGroups = Object.fromEntries(modelGroup)
               groupRoutes.set(key, { groupKeys, modelGroups })
-              await saveGroupKeys(input, auth, groupKeys, primary, modelGroups)
+              await saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId)
               return out
             }
           } catch {
@@ -1849,13 +1848,64 @@ function createSitePlugin(input, options, site, turnLimits) {
   }
 }
 
-export const XingchiPlugin = async (input, options = {}) => {
+// 地址类选项只作用于星驰；新站点的账号不能被改道到旧地址。
+function addressOptions(options, site) {
+  if (site.id === "xingchi") return options
+  const { baseUrl, panelBaseUrl, ...shared } = options ?? {}
+  return shared
+}
+
+function turnLimitCacheFor(input) {
   const directory = String(input?.directory ?? input?.worktree ?? "").trim()
-  const turnLimits = createTurnLimitCache(directory)
-  // 旧版地址选项只作用于星驰账号，不能把其他站点的凭据转发过去。
-  const { baseUrl, panelBaseUrl, ...sharedOptions } = options
+  return createTurnLimitCache(directory)
+}
+
+function withSiteMetadata(plugin, site) {
+  const baseRefresh = plugin.auth.refresh
+  return {
+    ...plugin,
+    auth: {
+      ...plugin.auth,
+      async refresh(auth) {
+        const renewed = await baseRefresh(auth)
+        if (!renewed.access) return renewed
+        return {
+          ...renewed,
+          accountId: emailOf(auth),
+          metadata: {
+            ...(auth?.metadata ?? {}),
+            site: site.id,
+            panelToken: renewed.panelToken,
+            refreshToken: renewed.refresh,
+          },
+        }
+      },
+    },
+  }
+}
+
+async function singleSitePlugin(input, options, site) {
+  return withSiteMetadata(
+    await createSitePlugin(input, addressOptions(options, site), site, turnLimitCacheFor(input)),
+    site,
+  )
+}
+
+// 每个站点是独立供应商，登录、账号、额度、签到和模型 id 都各自分开：
+//   magpie plugin login xingchi|chatflowsai|omniai
+//   xingchi/gpt-5.6、chatflowsai/…、omniai/…
+export const ChatflowsAIPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.chatflowsai)
+
+export const OmniAIPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.omniai)
+
+// 星驰供应商；旧版合并供应商保存的带 metadata.site 账号仍按原站点路由，
+// 这些账号的凭据写回 xingchi，不迁移、不丢失。
+export const XingchiPlugin = async (input, options = {}) => {
+  const turnLimits = turnLimitCacheFor(input)
   const plugins = Object.fromEntries(Object.values(SITES).map(site => [
-    site.id, createSitePlugin(input, site.id === "xingchi" ? options : sharedOptions, site, turnLimits),
+    site.id, createSitePlugin(input, addressOptions(options, site), site, turnLimits, "xingchi"),
   ]))
   const forAuth = auth => plugins[resolveSite(auth?.metadata?.site).id]
   const primary = plugins.xingchi
@@ -1867,7 +1917,6 @@ export const XingchiPlugin = async (input, options = {}) => {
     ...primary,
     auth: {
       ...primary.auth,
-      methods: Object.values(plugins).flatMap(plugin => plugin.auth.methods),
       usage: getAuth => withAuth(getAuth, "usage"),
       checkin: getAuth => withAuth(getAuth, "checkin"),
       async refresh(auth) {

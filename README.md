@@ -18,7 +18,7 @@
 
 ```sh
 magpie plugin add kaipol/magpie-plugin-xingchi      # 从 GitHub 装
-magpie plugin login xingchi                        # 选目标站点与登录方式
+magpie plugin login xingchi                        # 或 chatflowsai / omniai
 magpie provider test xingchi                       # 冒烟
 magpie quota                                       # 看额度
 ```
@@ -29,25 +29,34 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-xingchi
 ```
 
-之后模型仍以 `xingchi/gpt-5.6` 这样的 id 出现。为兼容已有配置，三个站点共用 `xingchi`
-供应商入口；在登录方式列表里选择目标站点，再选择浏览器、API key 或网页令牌登录。
-ChatflowsAI 和 OmniAI 的账号会保存站点标记，同一邮箱在不同站点不会互相覆盖。
-没有站点标记的旧账号继续按星驰处理，无需重新登录。
+插件向 Magpie 提供三个**独立供应商**，分别登录、分别保存账号：
 
-浏览器登录会打开所选站点的 `/login`，每次使用独立的临时 profile。新站点的网页令牌格式
-与下文相同，需从对应站点获取；只有 API key 时选择该站点的「API key」方式。
-用量、签到、续期、分组模型列表和请求转发都会跟随账号的站点。
+| 供应商 | 登录命令 | 模型 id 前缀 |
+| --- | --- | --- |
+| `xingchi` | `magpie plugin login xingchi` | `xingchi/…` |
+| `chatflowsai` | `magpie plugin login chatflowsai` | `chatflowsai/…` |
+| `omniai` | `magpie plugin login omniai` | `omniai/…` |
 
-`userAgent`、`historyPacking` 等通用选项作用于三个站点。旧版的 `baseUrl`、`panelBaseUrl`
+每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
+分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
+
+浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
+与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
+
+`userAgent`、`historyPacking` 等通用选项作用于三个供应商。`baseUrl`、`panelBaseUrl`
 只覆盖星驰地址，不会把 ChatflowsAI 或 OmniAI 的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
+
+旧版本曾把三个站点合并在 `xingchi` 供应商下登录。那批账号仍可继续使用：
+`xingchi` 会按账号里的站点标记路由，无需重新登录；新账号请使用各自的供应商。
+
 动态轮次和模型回复预算继续按实际网关、key 和模型分别缓存，分组缓存也按站点隔离。
-Codex 续接钩子会读取各账号站点和实际模型分组的观察值。
+Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
 
 ## 三种登录方式
 
-`magpie plugin login xingchi` 会列出三个站点各自的三种登录方式。下面以 Xingchi 为例，
-其他站点选择相同方式时使用各自的账号和凭据：
+每个供应商各列出三种登录方式。下面以 Xingchi 为例，其他供应商选择相同方式时
+使用各自的账号和凭据：
 
 | 方式 | 怎么填 | 能用模型 | 能自动签到 |
 | --- | --- | --- | --- |
@@ -108,17 +117,17 @@ Cloudflare Turnstile 挡着，程序化提交会被拒（`turnstile verification
 同一个供应商可以登录多个账号，每个账号单独记一套凭据：
 
 ```sh
-magpie plugin login xingchi   # 再来一次，用另一个账号登录
+magpie plugin login xingchi      # 再来一次，用另一个星驰账号登录
+magpie plugin login chatflowsai  # ChatflowsAI 是另一个供应商
 ```
 
-插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie，并在标识前加上站点前缀，
-所以不同邮箱、不同站点的登录会被存成不同账号，在供应商页和路由组里可以分别选、
-分别签到、分别看额度。同一站点用同一个邮箱重复登录则是更新原账号；不同站点互不覆盖。
-没有站点标记的旧账号继续按星驰处理。
+插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie。同一供应商内不同邮箱
+会被存成不同账号，在供应商页和路由组里可以分别选、分别签到、分别看额度；
+同一供应商用同一个邮箱重复登录则是更新原账号。三个供应商之间账号完全独立，互不覆盖。
 
 ### 专属额度
 
-通过所选站点的「浏览器登录」或「网页令牌」登录后，可在账号用量卡片查看专属额度。只用 API key 登录的账号无法读取专属额度。
+通过该供应商的「浏览器登录」或「网页令牌」登录后，可在账号用量卡片查看专属额度。只用 API key 登录的账号无法读取专属额度。
 
 ### 每日签到
 
@@ -139,7 +148,7 @@ copy(JSON.stringify({
 插件会用会话去面板的 `/api/v1/keys` 里自动挑一把现成的，没有就建一把。
 
 ```sh
-magpie plugin login xingchi   # 选目标站点的「网页令牌」
+magpie plugin login xingchi   # 或 chatflowsai / omniai，选对应供应商的「网页令牌」
 ```
 
 之后：
@@ -460,7 +469,8 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 1. 确认本机能运行 `node` 和支持 `app-server`、`Stop` 钩子的 `codex`。
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`
    （默认 `~/.codex/hooks.json`），保留已有钩子，并把脚本路径改成实际的绝对路径。示例的 `--all-projects`
-   覆盖所有通过 Magpie 使用 `xingchi/` 模型的本机 Codex 会话，包括其他项目和 Git worktree。
+   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/` 或 `omniai/` 模型的本机 Codex 会话，
+   包括其他项目和 Git worktree。
    如需限制在单个目录，把 `--all-projects` 换成该目录的绝对路径。重新打开 Codex，并在钩子管理界面审核此命令。
 3. 在 Magpie 中保存 `codexAutoHandoff: true`。示例中的 `magpie` 模式会在每次运行时读取插件的已保存选项，
    之后把它改回 `false` 即可停止续接，无需删除钩子。用非默认 Magpie 数据目录时，

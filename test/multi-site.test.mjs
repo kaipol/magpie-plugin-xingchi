@@ -3,13 +3,15 @@ import { spawnSync } from "node:child_process"
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { XingchiPlugin } from "../index.mjs"
+import { ChatflowsAIPlugin, OmniAIPlugin, XingchiPlugin } from "../index.mjs"
 import { SITES } from "../sites.mjs"
 import { countResponsesModelTurns } from "../history.mjs"
 import { createTurnLimitCache, turnLimitScope } from "../turn-limits.mjs"
 import { readHandoffTurnLimit } from "../scripts/codex-handoff.mjs"
 
 const newSites = [SITES.chatflowsai, SITES.omniai]
+const FACTORIES = { xingchi: XingchiPlugin, chatflowsai: ChatflowsAIPlugin, omniai: OmniAIPlugin }
+const pluginFor = (site, input = {}, options = {}) => FACTORIES[site.id](input, options)
 const model = "gpt-6.1-sol"
 const account = site => ({ type: "api", key: "fixture-shared-key", metadata: { site: site.id } })
 const json = data => Response.json({ code: 0, data })
@@ -34,27 +36,26 @@ async function withFetch(fetcher, run) {
   try { await run() } finally { globalThis.fetch = original }
 }
 
-test("新站 API key 登录标记站点，相同 key 不覆盖账号；旧账号保持地址兼容", async () => {
-  const plugin = await XingchiPlugin({}, { baseUrl: "https://legacy.example/v1/" })
-  const results = []
+test("三个站点是独立供应商，API key 登录各自绑定地址；旧星驰账号仍用配置地址", async () => {
   for (const site of newSites) {
+    const plugin = await pluginFor(site, {})
+    expect(plugin.provider.id).toBe(site.id)
+    expect(plugin.auth.provider).toBe(site.id)
     const method = plugin.auth.methods.find(method => method.label === `${site.name} API key`)
     expect(await method.authorize({ apiKey: " " })).toMatchObject({ type: "failed" })
     const result = await method.authorize({ apiKey: " fixture-shared-key " })
     expect(result.metadata.site).toBe(site.id)
-    expect(result.accountId).toStartWith(`${site.id}:`)
-    expect(result.accountId).not.toContain("fixture-shared-key")
-    expect((await method.authorize({ apiKey: result.key })).accountId).toBe(result.accountId)
+    expect(result.accountId).toBeUndefined()
     const loader = await plugin.auth.loader(async () => ({ ...result, type: "api" }))
     expect(loader.baseURL).toBe(site.baseUrl)
-    results.push(result)
   }
-  expect(results[0].accountId).not.toBe(results[1].accountId)
-  expect((await plugin.auth.loader(async () => ({ type: "api", key: "old-key" }))).baseURL)
+  const legacy = await XingchiPlugin({}, { baseUrl: "https://legacy.example/v1/" })
+  expect(legacy.auth.methods.every(method => method.label.startsWith("Xingchi"))).toBe(true)
+  expect((await legacy.auth.loader(async () => ({ type: "api", key: "old-key" }))).baseURL)
     .toBe("https://legacy.example/v1")
 })
 
-test("未知站点拒绝加载，已绑定的 loader 不接收其他站点的分组凭据", async () => {
+test("旧版合并供应商账号仍按站点路由，未知站点拒绝加载，已绑定的 loader 不接收其他站点的分组凭据", async () => {
   let calls = 0
   await withFetch(async () => { calls++; return json({}) }, async () => {
     const plugin = await XingchiPlugin({})
@@ -75,7 +76,7 @@ test("跨站点目标不能携带账号凭据，即使目标也是支持的站�
     expect(headers.has("x-api-key")).toBe(false)
     return json({})
   }, async () => {
-    const plugin = await XingchiPlugin({})
+    const plugin = await ChatflowsAIPlugin({})
     const client = await plugin.auth.loader(async () => account(SITES.chatflowsai))
     await client.fetch(`${SITES.omniai.baseUrl}/responses`, {
       method: "POST", headers: { authorization: "Bearer fixture-key", "x-api-key": "fixture-key" },
@@ -115,27 +116,30 @@ test("网页登录、分组模型和工具探测使用所选站点，账号及�
       if (target.pathname === "/v1/responses") return Response.json({ status: "completed", output: [] })
       throw new Error(`Unexpected request: ${url}`)
     }, async () => {
-      const plugin = await XingchiPlugin({ directory, client: { auth: { set: async value => saved.push(value) } } })
       const logins = []
       for (const site of newSites) {
+        const plugin = await pluginFor(site, { directory, client: { auth: { set: async value => saved.push(value) } } })
+        expect(plugin.provider.id).toBe(site.id)
         const method = plugin.auth.methods.find(method => method.label.startsWith(`${site.name} 网页令牌`))
         const result = await method.authorize({ accessToken: `${site.id}-jwt`, apiKey: "fixture-shared-primary" })
         expect(result.type).toBe("success")
-        expect(result.accountId).toBe(`${site.id}:shared@example.test`)
+        expect(result.accountId).toBe("shared@example.test")
         expect(result.metadata.site).toBe(site.id)
-        logins.push({ ...result, type: "api" })
+        logins.push({ plugin, auth: { ...result, type: "api" } })
       }
       for (const [index, site] of newSites.entries()) {
-        const models = await plugin.provider.models({ models: {} }, { auth: logins[index] })
+        const { plugin, auth } = logins[index]
+        const models = await plugin.provider.models({ models: {} }, { auth })
         expect(models[model].api.url).toBe(site.baseUrl)
         expect(models[model].rate).toBe(rates[site.id])
-        expect(saved[index].path.id).toBe("xingchi")
-        expect(saved[index].body.accountId).toBe(`${site.id}:shared@example.test`)
+        expect(saved[index].path.id).toBe(site.id)
+        expect(saved[index].body.accountId).toBe("shared@example.test")
         expect(saved[index].body.metadata.site).toBe(site.id)
       }
       // 两站使用同一个主 key；模型刷新后再分别转发，避免路由被最后一次刷新覆盖。
       for (const [index, site] of newSites.entries()) {
-        const client = await plugin.auth.loader(async () => logins[index])
+        const { plugin, auth } = logins[index]
+        const client = await plugin.auth.loader(async () => auth)
         await send(client, conversation(2))
         const call = seen.at(-1)
         expect(call.slice(0, 3)).toEqual([site.id, "/v1/responses", `Bearer ${site.id}-group-key`])
@@ -143,8 +147,8 @@ test("网页登录、分组模型和工具探测使用所选站点，账号及�
         expect(groupedCalls.length).toBe(3)
         expect(groupedCalls.every(call => call[2] === `Bearer ${site.id}-group-key`)).toBe(true)
       }
-      const reloaded = await XingchiPlugin({ directory })
       for (const site of newSites) {
+        const reloaded = await pluginFor(site, { directory })
         const models = await reloaded.provider.models({ models: {} }, { auth: account(site) })
         expect(models[model].rate).toBe(rates[site.id])
         expect(models[model].api.url).toBe(site.baseUrl)
@@ -155,10 +159,10 @@ test("网页登录、分组模型和工具探测使用所选站点，账号及�
 })
 
 for (const site of newSites) {
-  test(`${site.name} 用量、签到续期和 OAuth 刷新保留站点及账号标识`, async () => {
+  test(`${site.name} 供应商的用量、签到续期和 OAuth 刷新保留账号标识`, async () => {
     const auth = {
       type: "oauth", access: `${site.id}-key`, refresh: `${site.id}-refresh`, panelToken: "expired",
-      accountId: `${site.id}:same@example.test`, metadata: { site: site.id, email: "same@example.test" },
+      accountId: "same@example.test", metadata: { site: site.id, email: "same@example.test" },
     }
     const saved = []
     await withFetch(async (url, init) => {
@@ -184,7 +188,7 @@ for (const site of newSites) {
       if (target.pathname === "/api/v1/user/profile") return json({ dedicated_balance: 7 })
       throw new Error(`Unexpected request: ${url}`)
     }, async () => {
-      const plugin = await XingchiPlugin({ client: { auth: { set: async value => saved.push(value) } } })
+      const plugin = await pluginFor(site, { client: { auth: { set: async value => saved.push(value) } } })
       const usage = await plugin.auth.usage(async () => auth)
       expect(usage.balance).toBe("8.00 USD")
       expect(usage.windows.some(window => window.name === "专属额度")).toBe(true)
@@ -196,7 +200,7 @@ for (const site of newSites) {
       expect(outcome.streak).toBe(4)
       expect(saved.length).toBe(2)
       for (const value of saved) {
-        expect(value.path.id).toBe("xingchi")
+        expect(value.path.id).toBe(site.id)
         expect(value.body.accountId).toBe(auth.accountId)
         expect(value.body.metadata.site).toBe(site.id)
       }
@@ -237,8 +241,7 @@ test("新站自定义签到分别调用本站状态与领取接口，并映射�
     }
     throw new Error(`Unexpected request: ${method} ${url}`)
   }, async () => {
-    const plugin = await XingchiPlugin({})
-    const chat = await plugin.auth.checkin(async () => ({
+    const chat = await (await ChatflowsAIPlugin({})).auth.checkin(async () => ({
       type: "api", key: "chatflowsai-key", panelToken: "chatflowsai-jwt", metadata: { site: "chatflowsai" },
     }))
     expect(chat).toMatchObject({
@@ -250,7 +253,7 @@ test("新站自定义签到分别调用本站状态与领取接口，并映射�
       ["POST", "/api/checkin"],
     ])
 
-    const omni = await plugin.auth.checkin(async () => ({
+    const omni = await (await OmniAIPlugin({})).auth.checkin(async () => ({
       type: "api", key: "omniai-key", panelToken: "omniai-jwt", metadata: { site: "omniai" },
     }))
     expect(omni).toMatchObject({
@@ -279,12 +282,11 @@ test("自定义签到已领取或未开放时不再领取，并返回对应语�
     }
     throw new Error(`Unexpected request: ${url}`)
   }, async () => {
-    const plugin = await XingchiPlugin({})
-    const duplicate = await plugin.auth.checkin(async () => ({
+    const duplicate = await (await ChatflowsAIPlugin({})).auth.checkin(async () => ({
       type: "api", key: "chatflowsai-key", panelToken: "jwt", metadata: { site: "chatflowsai" },
     }))
     expect(duplicate.outcome).toBe("done")
-    const missing = await plugin.auth.checkin(async () => ({
+    const missing = await (await OmniAIPlugin({})).auth.checkin(async () => ({
       type: "api", key: "omniai-key", panelToken: "jwt", metadata: { site: "omniai" },
     }))
     expect(missing.outcome).toBe("inactive")
@@ -309,14 +311,14 @@ test("新站普通响应分别学习轮数，重新加载后读取各自的持�
       return Response.json({ status: "completed", output: [] })
     }, async () => {
       for (let round = 0; round < 2; round++) {
-        const plugin = await XingchiPlugin({ directory })
         for (const site of newSites) {
+          const plugin = await pluginFor(site, { directory })
           const client = await plugin.auth.loader(async () => account(site))
           expect((await send(client, conversation(21))).status).toBe(200)
         }
       }
       const plugin = await XingchiPlugin({ directory })
-      const legacy = await plugin.auth.loader(async () => ({ type: "api", key: "fixture-shared-key" }))
+      const legacy = await plugin.auth.loader(async () => account(SITES.xingchi))
       expect((await send(legacy, conversation(21))).status).toBe(200)
       expect(sent).toEqual({ chatflowsai: [21, 16, 16], omniai: [21, 6, 6], xingchi: [21] })
       expect(await readFile(join(directory, "xingchi-turn-limits.json"), "utf8")).not.toContain("fixture-shared-key")
@@ -347,8 +349,8 @@ test("新站 SSE 开头的模型回复上限分别学习并只重试一次", asy
       headers: { "content-type": "text/event-stream" },
     })
   }, async () => {
-    const plugin = await XingchiPlugin({})
     for (const site of newSites) {
+      const plugin = await pluginFor(site, {})
       const client = await plugin.auth.loader(async () => account(site))
       expect(await (await send(client, input)).text()).toContain("response.completed")
       expect(counts[site.id].length).toBe(2)
@@ -358,19 +360,32 @@ test("新站 SSE 开头的模型回复上限分别学习并只重试一次", asy
   })
 })
 
-test("续接按账号站点和模型分组查询，不使用星驰同 key 的观察值", async () => {
+test("续接按供应商和模型分组查询，兼容旧版合并账号并隔离星驰同 key 的观察值", async () => {
   await withDirectory(async directory => {
     const cache = createTurnLimitCache(directory)
     await cache.remember(turnLimitScope(SITES.xingchi.baseUrl, "group-key", model), 1)
+    const accounts = {}
     for (const [index, site] of newSites.entries()) {
       await cache.remember(turnLimitScope(site.baseUrl, "group-key", model), 10 + index * 10)
-      await writeFile(join(directory, "plugin-auth.json"), JSON.stringify({ "xingchi#site-account": {
-        ...account(site), metadata: { site: site.id, groupKeys: { 3: "group-key" }, modelGroups: { [model]: 3 } },
-      } }))
-      expect(await readHandoffTurnLimit(`xingchi/${model}`, directory)).toBe(10 + index * 10)
-      expect(await readHandoffTurnLimit(`xingchi/${model}-g3`, directory)).toBe(10 + index * 10)
-      expect(await readHandoffTurnLimit(`xingchi/${model}-g4`, directory)).toBeUndefined()
+      accounts[site.id] = {
+        ...account(site),
+        metadata: { groupKeys: { 3: "group-key" }, modelGroups: { [model]: 3 } },
+      }
     }
+    // 旧版合并供应商保存的账号：provider 仍是 xingchi，站点记在 metadata.site。
+    await cache.remember(turnLimitScope(SITES.omniai.baseUrl, "legacy-key", model), 25)
+    accounts["xingchi#legacy"] = {
+      type: "api", key: "legacy-key",
+      metadata: { site: "omniai", groupKeys: { 3: "legacy-key" }, modelGroups: { [model]: 3 } },
+    }
+    await writeFile(join(directory, "plugin-auth.json"), JSON.stringify(accounts))
+    for (const [index, site] of newSites.entries()) {
+      expect(await readHandoffTurnLimit(`${site.id}/${model}`, directory)).toBe(10 + index * 10)
+      expect(await readHandoffTurnLimit(`${site.id}/${model}-g3`, directory)).toBe(10 + index * 10)
+      expect(await readHandoffTurnLimit(`${site.id}/${model}-g4`, directory)).toBeUndefined()
+    }
+    expect(await readHandoffTurnLimit(`xingchi/${model}`, directory)).toBe(25)
+    expect(await readHandoffTurnLimit(`other/${model}`, directory)).toBeUndefined()
   })
 })
 
@@ -394,11 +409,11 @@ test("浏览器登录打开对应站点，并把回调绑定到站点账号", ()
       if (!data) throw new Error("Unexpected request")
       return Response.json({ code: 0, data })
     }
-    const { XingchiPlugin } = await import(${JSON.stringify(new URL("../index.mjs", import.meta.url).href)})
-    const plugin = await XingchiPlugin({})
+    const { XingchiPlugin, ChatflowsAIPlugin, OmniAIPlugin } = await import(${JSON.stringify(new URL("../index.mjs", import.meta.url).href)})
     const results = []
-    for (const method of plugin.auth.methods.filter(method => method.type === "oauth")) {
-      const login = await method.authorize()
+    for (const factory of [XingchiPlugin, ChatflowsAIPlugin, OmniAIPlugin]) {
+      const plugin = await factory({})
+      const login = await plugin.auth.methods.find(method => method.type === "oauth").authorize()
       results.push(await login.callback())
     }
     for (const options of [
@@ -406,7 +421,7 @@ test("浏览器登录打开对应站点，并把回调绑定到站点账号", ()
       { baseUrl: "https://gateway.example/v1", panelBaseUrl: "https://panel.example/" },
     ]) {
       const configured = await XingchiPlugin({}, options)
-      const login = await configured.auth.methods[0].authorize()
+      const login = await configured.auth.methods.find(method => method.type === "oauth").authorize()
       results.push(await login.callback())
     }
     console.log(JSON.stringify({ launches, results, closed }))
@@ -423,7 +438,7 @@ test("浏览器登录打开对应站点，并把回调绑定到站点账号", ()
   expect(results[0].accountId).toBe("same@example.test")
   for (const [index, site] of newSites.entries()) {
     expect(results[index + 1]).toMatchObject({
-      type: "success", access: "fixture-key", accountId: `${site.id}:same@example.test`, metadata: { site: site.id },
+      type: "success", access: "fixture-key", accountId: "same@example.test", metadata: { site: site.id },
     })
   }
 })
