@@ -188,16 +188,21 @@ function panelUrl(panelBase, path) {
   return `${String(panelBase).replace(/\/+$/, "")}${PANEL_PREFIX}${path}`
 }
 
+// 自定义页面（如 /checkin/）的接口直接挂在站点根下，不带 /api/v1 前缀。
+function panelApiUrl(panelBase, path) {
+  return `${String(panelBase).replace(/\/+$/, "")}${path}`
+}
+
 // 面板响应统一包一层 { code: 0, message: "success", data: {...} }，
 // 错误则是 { code, message, reason? }。这里统一拆成 { status, ok, data, reason, message }。
-async function panelRequest(panelBase, path, options = {}) {
+async function requestPanelUrl(url, options = {}) {
   const { token, method = "GET", body, ua, signal } = options
   const headers = { accept: "application/json" }
   if (token) headers.authorization = `Bearer ${token}`
   if (ua) headers["user-agent"] = ua
   if (body !== undefined) headers["content-type"] = "application/json"
 
-  const res = await fetch(panelUrl(panelBase, path), {
+  const res = await fetch(url, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -227,6 +232,35 @@ async function panelRequest(panelBase, path, options = {}) {
 
 function panelSucceeded({ ok, code }) {
   return ok && (code === undefined || code === 0)
+}
+
+async function panelRequest(panelBase, path, options = {}) {
+  return requestPanelUrl(panelUrl(panelBase, path), options)
+}
+
+async function panelApiRequest(panelBase, path, options = {}) {
+  return requestPanelUrl(panelApiUrl(panelBase, path), options)
+}
+
+// 星驰用面板自带的 /user/checkin；另外两个站点用自定义签到页的 /api/checkin 系列。
+function checkinMode(site) {
+  return site?.checkin?.style === "custom" ? "custom" : "panel"
+}
+
+// 自定义签到状态：两站字段不完全相同，按实际返回取值，不写死金额或重置时间。
+function customCheckinData(state) {
+  const status = state?.data ?? {}
+  const amount = Number(status.amount)
+  const streak = Number(status.streak)
+  return {
+    status,
+    enabled: status.enabled !== false,
+    checkedIn: status.checked_in === true,
+    canCheckin: status.can_checkin === true,
+    amount: Number.isFinite(amount) ? amount : undefined,
+    streak: Number.isFinite(streak) ? streak : undefined,
+    until: typeof status.next_reset_at === "string" ? status.next_reset_at : "",
+  }
 }
 
 // 面板的分页返回形状各版本不一样，这里把可能的容器都摊平。
@@ -942,15 +976,19 @@ async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
 }
 
 // 面板数据只用于账号卡片展示，不参与路由。
-async function readPanelUsageWindows(input, auth, panelBase, ua) {
+async function readPanelUsageWindows(input, auth, panelBase, ua, site) {
   const token = String(panelTokenOf(auth) ?? "").trim()
   if (!token) return []
 
   // 网关用量请求最多 15 秒；面板读取和续期共享 3 秒，给宿主的 20 秒上限留余量。
   const signal = AbortSignal.timeout(3000)
+  const custom = checkinMode(site) === "custom"
   const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
+  const readCheckin = (token) => custom
+    ? panelApiRequest(panelBase, site.checkin.statusPath, { token, ua, signal }).catch(() => null)
+    : read("/user/checkin", token)
   let [checkin, profile] = await Promise.all([
-    read("/user/checkin", token),
+    readCheckin(token),
     read("/user/profile", token),
   ])
   if (profile?.status === 401 && !signal.aborted) {
@@ -958,7 +996,7 @@ async function readPanelUsageWindows(input, auth, panelBase, ua) {
     if (renewed) {
       await persistPanelSession(input, auth, renewed)
       const [nextCheckin, nextProfile] = await Promise.all([
-        checkin?.ok ? checkin : read("/user/checkin", renewed.accessToken),
+        checkin?.ok ? checkin : readCheckin(renewed.accessToken),
         read("/user/profile", renewed.accessToken),
       ])
       checkin = nextCheckin
@@ -968,19 +1006,35 @@ async function readPanelUsageWindows(input, auth, panelBase, ua) {
 
   const windows = []
   if (checkin?.ok) {
-    const status = checkin.data ?? {}
-    if (status.enabled !== false) {
-      const total = typeof status.total_count === "number" ? status.total_count : 0
-      const amount = typeof status.amount === "number" ? status.amount : 0
-      const next = typeof status.next_claim_at === "string" ? status.next_claim_at : ""
-      windows.push({
-        name: "每日签到",
-        display: status.claimed_today === true
-          ? `今日已签到 · 累计 ${total} 次`
-          : `今日可签到 · 奖励 ${amount} 额度`,
-        ...(next ? { resetsAt: next } : {}),
-        aside: true,
-      })
+    if (custom) {
+      const summary = customCheckinData(checkin)
+      if (summary.enabled) {
+        windows.push({
+          name: "每日签到",
+          display: summary.checkedIn
+            ? `今日已签到${summary.streak !== undefined ? ` · 连续 ${summary.streak} 天` : ""}`
+            : summary.canCheckin
+              ? `今日可签到${summary.amount !== undefined ? ` · 奖励 ${summary.amount} 额度` : ""}`
+              : "今日暂不可签到",
+          ...(summary.until ? { resetsAt: summary.until } : {}),
+          aside: true,
+        })
+      }
+    } else {
+      const status = checkin.data ?? {}
+      if (status.enabled !== false) {
+        const total = typeof status.total_count === "number" ? status.total_count : 0
+        const amount = typeof status.amount === "number" ? status.amount : 0
+        const next = typeof status.next_claim_at === "string" ? status.next_claim_at : ""
+        windows.push({
+          name: "每日签到",
+          display: status.claimed_today === true
+            ? `今日已签到 · 累计 ${total} 次`
+            : `今日可签到 · 奖励 ${amount} 额度`,
+          ...(next ? { resetsAt: next } : {}),
+          aside: true,
+        })
+      }
     }
   }
   const dedicated = profile?.ok ? Number(profile.data?.dedicated_balance) : NaN
@@ -1278,7 +1332,7 @@ function createSitePlugin(input, options, site, turnLimits) {
             windows.push({ name: "今日消费", display: bits.join(" · "), aside: true })
           }
 
-          windows.push(...await readPanelUsageWindows(input, auth, panelBase, ua))
+          windows.push(...await readPanelUsageWindows(input, auth, panelBase, ua, site))
 
           const out = { plan: u?.planName ?? u?.mode ?? null, windows }
 
@@ -1290,12 +1344,18 @@ function createSitePlugin(input, options, site, turnLimits) {
           return { error: String(err?.message ?? err), windows: [] }
         }
       },
-      // 每日签到：面板的 /user/checkin，用网页会话令牌鉴权。
+      // 每日签到：星驰走面板的 /user/checkin，另外两个站点走自定义签到页的
+      // /api/checkin 系列；两者都用网页会话令牌鉴权。
       async checkin(getAuth) {
         const auth = await getAuth()
         if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
 
         const ua = pickUserAgent(null, userAgent)
+        const custom = checkinMode(site) === "custom"
+        const statusPath = custom ? site.checkin.statusPath : "/user/checkin"
+        const readState = (token) => custom
+          ? panelApiRequest(panelBase, statusPath, { token, ua })
+          : panelRequest(panelBase, statusPath, { token, ua })
         let token = String(panelTokenOf(auth) ?? "").trim()
         if (!token) {
           return {
@@ -1307,7 +1367,7 @@ function createSitePlugin(input, options, site, turnLimits) {
 
         let state
         try {
-          state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+          state = await readState(token)
         } catch (err) {
           return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
         }
@@ -1324,16 +1384,73 @@ function createSitePlugin(input, options, site, turnLimits) {
           token = renewed.accessToken
           await persistPanelSession(input, auth, renewed)
           try {
-            state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+            state = await readState(token)
           } catch (err) {
             return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
           }
         }
 
         if (!state.ok) {
+          // 站点没有部署签到接口时是 404，属于未开放，不是失败。
+          if (state.status === 404) {
+            return { outcome: "inactive", message: `${site.name} 当前没有提供每日签到` }
+          }
           return {
             outcome: "failed",
             message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
+          }
+        }
+
+        if (custom) {
+          if (!panelSucceeded(state)) {
+            return {
+              outcome: "failed",
+              message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
+            }
+          }
+          const summary = customCheckinData(state)
+          if (summary.enabled === false) {
+            return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
+          }
+          if (summary.checkedIn) {
+            return {
+              outcome: "done",
+              streak: summary.streak,
+              ...(summary.until ? { until: summary.until } : {}),
+              message: `今天已签到${summary.streak !== undefined ? `，连续 ${summary.streak} 天` : ""}`,
+            }
+          }
+          if (!summary.canCheckin) {
+            return { outcome: "inactive", message: "当前不在可签到时段" }
+          }
+
+          let claim
+          try {
+            claim = await panelApiRequest(panelBase, site.checkin.claimPath, { method: "POST", token, ua })
+          } catch (err) {
+            return { outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` }
+          }
+          if (panelSucceeded(claim)) {
+            const credit = Number(claim.data?.amount ?? summary.amount)
+            const streak = Number(claim.data?.streak ?? summary.streak)
+            return {
+              outcome: "claimed",
+              credit: Number.isFinite(credit) ? credit : undefined,
+              streak: Number.isFinite(streak) ? streak : undefined,
+              ...(summary.until ? { until: summary.until } : {}),
+              message: `签到成功，获得 ${Number.isFinite(credit) ? credit : 0} 额度`,
+            }
+          }
+          if (claim.status === 409 || claim.code === 409 || claim.reason === "CHECKIN_ALREADY_CLAIMED") {
+            return {
+              outcome: "done",
+              ...(summary.until ? { until: summary.until } : {}),
+              message: "今天已经签过到了",
+            }
+          }
+          return {
+            outcome: "failed",
+            message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
           }
         }
 

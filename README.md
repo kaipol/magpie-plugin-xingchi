@@ -81,8 +81,9 @@ Codex 续接钩子会读取各账号站点和实际模型分组的观察值。
 
 ### 为什么签到不能只靠 API key
 
-签到接口在面板的 `/api/v1/user/checkin` 下，鉴权走的是**网页登录的 JWT**，
-不是 API key（拿 API key 去调会被判成 `INVALID_TOKEN`）。而面板登录被
+签到的状态与领取都用**网页登录的 JWT**，不是 API key（拿 API key 去调会被判成
+`INVALID_TOKEN`）。星驰挂在面板的 `/api/v1/user/checkin` 下；ChatflowsAI 和 OmniAI
+使用自定义签到页 `/checkin/` 的 `/api/checkin/status` 与 `/api/checkin`。面板登录被
 Cloudflare Turnstile 挡着，程序化提交会被拒（`turnstile verification failed`），
 所以要么用真浏览器登录（上面的浏览器登录），要么手动复制一次令牌（网页令牌方式）。
 
@@ -147,7 +148,15 @@ magpie plugin login xingchi   # 选目标站点的「网页令牌」
 magpie quota        # 额度窗口上会多一个「每日签到」条目
 ```
 
-面板接口实测：
+各站点的签到接口：
+
+| 站点 | 状态 / 领取 | 周期与奖励 |
+| --- | --- | --- |
+| Xingchi | `GET/POST /api/v1/user/checkin` | 由面板返回；通常北京时间 0 点重置 |
+| ChatflowsAI | `GET /api/checkin/status`、`POST /api/checkin` | 由站点返回；实测每日 12:00 重置，固定 50 额度 |
+| OmniAI | 同上 | 由站点返回；实测每日 0:00 重置，金额与连续天数随状态变化 |
+
+星驰的接口返回：
 
 | 接口 | 返回 |
 | --- | --- |
@@ -155,14 +164,24 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | `POST /api/v1/user/checkin` | `{ status: { … }, amount }` |
 | 重复领取 | `{ code, message, reason: "CHECKIN_ALREADY_CLAIMED" }` |
 
+ChatflowsAI 与 OmniAI 的接口返回（字段按站点略有增减，插件按实际值读取）：
+
+| 接口 | 返回 |
+| --- | --- |
+| `GET /api/checkin/status` | `{ enabled, checked_in, can_checkin, amount, streak, next_reset_at, period_key }` |
+| `POST /api/checkin` | `{ code: 0, data: { amount, … } }` |
+| 重复领取 | HTTP 409 或 `{ code: 409, message }` |
+| 站点未部署签到 | HTTP 404 |
+
 插件把结果映射成 magpie 的签到语义：
 
-| 面板状态 | outcome |
+| 站点状态 | outcome |
 | --- | --- |
 | `enabled: false` | `inactive`（站点没开签到活动） |
-| `claimed_today: true` | `done`（今天已签，带累计次数） |
-| 领取成功 | `claimed`（带 `credit` 额度与 `streak` 累计次数） |
-| `CHECKIN_ALREADY_CLAIMED` | `done` |
+| 状态接口 404 | `inactive`（站点没有提供签到） |
+| `claimed_today: true` / `checked_in: true` | `done`（今天已签，带累计次数或连续天数） |
+| 领取成功 | `claimed`（带 `credit` 额度和可用的 `streak`） |
+| `CHECKIN_ALREADY_CLAIMED` / HTTP 409 | `done` |
 | 会话过期且 refresh_token 也失效 | `failed`（提示重新登录） |
 
 会话过期时插件会用 `refresh_token` 调 `POST /api/v1/auth/refresh` 换一张新令牌，
@@ -466,8 +485,8 @@ Codex 会话，沿用当前会话的工作目录和 Magpie 模型路由，发出
 
 ### 3. 每日签到
 
-见上面的「每日签到」一节。签到接口不在网关的 `/v1` 下，而在面板的 `/api/v1`
-下，用网页登录的 JWT 鉴权。
+见上面的「每日签到」一节。星驰的签到接口在面板的 `/api/v1` 下；ChatflowsAI 与
+OmniAI 在自定义签到页的 `/api/checkin` 下。两者都用网页登录的 JWT 鉴权。
 
 ### 4. 按模型的上游通道（能力实测，不写死）
 

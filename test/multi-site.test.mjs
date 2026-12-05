@@ -175,7 +175,12 @@ for (const site of newSites) {
       }
       if (bearer === "Bearer expired") return new Response("{}", { status: 401 })
       expect(bearer).toBe("Bearer renewed")
-      if (target.pathname === "/api/v1/user/checkin") return json({ enabled: true, claimed_today: true, total_count: 4 })
+      if (target.pathname === "/api/checkin/status") {
+        return json({
+          enabled: true, checked_in: true, can_checkin: false, amount: 50, streak: 4,
+          next_reset_at: "2026-12-06T12:00:00+08:00",
+        })
+      }
       if (target.pathname === "/api/v1/user/profile") return json({ dedicated_balance: 7 })
       throw new Error(`Unexpected request: ${url}`)
     }, async () => {
@@ -183,7 +188,12 @@ for (const site of newSites) {
       const usage = await plugin.auth.usage(async () => auth)
       expect(usage.balance).toBe("8.00 USD")
       expect(usage.windows.some(window => window.name === "专属额度")).toBe(true)
-      expect((await plugin.auth.checkin(async () => auth)).outcome).toBe("done")
+      const checkinWindow = usage.windows.find(window => window.name === "每日签到")
+      expect(checkinWindow.display).toBe("今日已签到 · 连续 4 天")
+      expect(checkinWindow.resetsAt).toBe("2026-12-06T12:00:00+08:00")
+      const outcome = await plugin.auth.checkin(async () => auth)
+      expect(outcome.outcome).toBe("done")
+      expect(outcome.streak).toBe(4)
       expect(saved.length).toBe(2)
       for (const value of saved) {
         expect(value.path.id).toBe("xingchi")
@@ -198,6 +208,89 @@ for (const site of newSites) {
     })
   })
 }
+
+test("新站自定义签到分别调用本站状态与领取接口，并映射金额和连续天数", async () => {
+  const calls = { chatflowsai: [], omniai: [] }
+  let chatClaimed = false
+  await withFetch(async (url, init) => {
+    const target = new URL(String(url))
+    const site = newSites.find(candidate => new URL(candidate.baseUrl).origin === target.origin)
+    if (!site) throw new Error(`Unexpected request: ${url}`)
+    const method = init?.method ?? "GET"
+    calls[site.id].push([method, target.pathname])
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${site.id}-jwt`)
+    if (target.pathname === "/api/checkin/status") {
+      if (site.id === "chatflowsai") {
+        return json({
+          enabled: true, checked_in: chatClaimed, can_checkin: !chatClaimed, amount: 50,
+          next_reset_at: "2026-12-06T12:00:00+08:00",
+        })
+      }
+      return json({
+        enabled: true, checked_in: true, can_checkin: false, amount: "308.5", streak: 3,
+        next_reset_at: "2026-12-06T00:00:00+08:00",
+      })
+    }
+    if (target.pathname === "/api/checkin" && method === "POST" && site.id === "chatflowsai") {
+      chatClaimed = true
+      return json({ amount: 50, checked_in: true })
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`)
+  }, async () => {
+    const plugin = await XingchiPlugin({})
+    const chat = await plugin.auth.checkin(async () => ({
+      type: "api", key: "chatflowsai-key", panelToken: "chatflowsai-jwt", metadata: { site: "chatflowsai" },
+    }))
+    expect(chat).toMatchObject({
+      outcome: "claimed", credit: 50, until: "2026-12-06T12:00:00+08:00",
+    })
+    expect(chat.message).toContain("50")
+    expect(calls.chatflowsai).toEqual([
+      ["GET", "/api/checkin/status"],
+      ["POST", "/api/checkin"],
+    ])
+
+    const omni = await plugin.auth.checkin(async () => ({
+      type: "api", key: "omniai-key", panelToken: "omniai-jwt", metadata: { site: "omniai" },
+    }))
+    expect(omni).toMatchObject({
+      outcome: "done", streak: 3, until: "2026-12-06T00:00:00+08:00",
+    })
+    expect(omni.message).toContain("连续 3 天")
+    expect(calls.omniai).toEqual([["GET", "/api/checkin/status"]])
+  })
+})
+
+test("自定义签到已领取或未开放时不再领取，并返回对应语义", async () => {
+  await withFetch(async (url, init) => {
+    const target = new URL(String(url))
+    const site = newSites.find(candidate => new URL(candidate.baseUrl).origin === target.origin)
+    if (!site) throw new Error(`Unexpected request: ${url}`)
+    if (site.id === "chatflowsai") {
+      if (target.pathname === "/api/checkin/status") {
+        return json({ enabled: true, checked_in: false, can_checkin: true, amount: 50 })
+      }
+      if (target.pathname === "/api/checkin") {
+        return new Response(JSON.stringify({ code: 409, message: "本轮已签到" }), { status: 409 })
+      }
+    }
+    if (site.id === "omniai" && target.pathname === "/api/checkin/status") {
+      return new Response("404 page not found", { status: 404 })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await XingchiPlugin({})
+    const duplicate = await plugin.auth.checkin(async () => ({
+      type: "api", key: "chatflowsai-key", panelToken: "jwt", metadata: { site: "chatflowsai" },
+    }))
+    expect(duplicate.outcome).toBe("done")
+    const missing = await plugin.auth.checkin(async () => ({
+      type: "api", key: "omniai-key", panelToken: "jwt", metadata: { site: "omniai" },
+    }))
+    expect(missing.outcome).toBe("inactive")
+    expect(missing.message).toContain("OmniAI")
+  })
+})
 
 test("新站普通响应分别学习轮数，重新加载后读取各自的持久缓存", async () => {
   await withDirectory(async directory => {
