@@ -12,6 +12,7 @@ class StreamLimits {
   feedback
   errorCode
   errorText = ""
+  failed = false
 
   push(chunk, final = false) {
     this.text += this.decoder.decode(chunk, { stream: !final })
@@ -28,6 +29,7 @@ class StreamLimits {
       try { payload = JSON.parse(data) } catch { continue }
       const type = payload?.type ?? event
       if (type === "response.failed" || type === "error") {
+        this.failed = true
         const error = payload?.response?.error ?? payload?.error ?? payload
         if (typeof error?.code === "string") this.errorCode = error.code
         const message = typeof error?.message === "string" ? error.message
@@ -151,7 +153,7 @@ export async function inspectStreamTurnLimit(response, onLimit, { peek = true, s
   })
   const wrapped = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   for (const name of ["url", "redirected", "type"]) Object.defineProperty(wrapped, name, { value: response[name] })
-  return { response: wrapped, limit, feedback, errorCode, errorText }
+  return { response: wrapped, limit, feedback, errorCode, errorText, failed: scanner.failed }
 }
 
 // Read a Responses SSE stream to its end before the caller sees a byte.
@@ -200,14 +202,16 @@ export async function bufferStreamResponse(response, { maxBytes = MAX_BUFFER_BYT
     body.set(chunk, offset)
     offset += chunk.byteLength
   }
-  const failed = tooLarge || !response.ok || scanner.errorText !== "" ||
-    scanner.feedback !== undefined || scanner.ended !== true
+  const failed = tooLarge || !response.ok || scanner.failed || scanner.feedback !== undefined ||
+    scanner.ended !== true
   const message = scanner.errorText ||
     (response.ok ? "" : `The upstream answered ${response.status}.`) ||
     (tooLarge ? `The upstream reply exceeded ${maxBytes} bytes.`
-      : failed ? "The upstream stream ended before the reply completed." : "")
+      : scanner.failed ? "The upstream reported a failed response."
+        : failed ? "The upstream stream ended before the reply completed." : "")
   return {
     ok: !failed,
+    failed,
     status: response.status,
     body,
     bytes,

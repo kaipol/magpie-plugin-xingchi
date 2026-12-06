@@ -47,6 +47,22 @@ test("ChatflowsAI 的 200 流在完成前中断时零输出返回可切换错误
   })
 })
 
+test("response.failed 没有 message 也按失败处理", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.failed", response: { status: "failed" } }),
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-failed-empty" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(502)
+    expect((await response.json()).error.code).toBe("upstream_stream_failed")
+  })
+})
+
 test("ChatflowsAI 完整流会先读完再原样放行", async () => {
   const stream = [
     event({ type: "response.created", response: { status: "in_progress" } }),
