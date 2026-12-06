@@ -2007,6 +2007,10 @@ export const OmniAIPlugin = (input, options = {}) =>
 export const ApifuliPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.apifuli)
 
+// Apikey Casa 与 Apifuli 同平台：有签到，不启用轮次学习和历史封装。
+export const ApikeyCasaPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.apikeyCasa)
+
 // 星驰供应商；旧版合并供应商保存的带 metadata.site 账号仍按原站点路由，
 // 这些账号的凭据写回 xingchi，不迁移、不丢失。
 export const XingchiPlugin = async (input, options = {}) => {

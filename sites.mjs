@@ -44,6 +44,20 @@ export const SITES = Object.freeze({
     // 该站只适配签到和常规供应商能力，不做轮次学习与历史封装。
     conversationLimits: false,
   }),
+  apikeyCasa: Object.freeze({
+    id: "apikey-casa",
+    name: "Apikey Casa",
+    baseUrl: "https://apikey.casa/v1",
+    panelSite: "https://apikey.casa",
+    // 与 Apifuli 同平台：GET/POST /api/v1/redeem/checkin。
+    checkin: Object.freeze({
+      style: "redeem",
+      statusPath: "/redeem/checkin",
+      claimPath: "/redeem/checkin",
+    }),
+    // 有签到，但不启用轮次学习与历史封装。
+    conversationLimits: false,
+  }),
 })
 
 export function resolveSite(id = "xingchi") {

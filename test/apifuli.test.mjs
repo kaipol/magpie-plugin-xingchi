@@ -64,7 +64,10 @@ test("Apifuli 已签到、未开放与用量窗口按站点返回", async () => 
     const target = new URL(String(url))
     expect(target.origin).toBe(new URL(site.baseUrl).origin)
     if (target.pathname === "/v1/usage") {
-      return Response.json({ balance: 8, unit: "CNY", usage: {} })
+      return Response.json({
+        balance: 8, unit: "CNY",
+        usage: { today: { requests: 5, total_tokens: 1000, actual_cost: 1.5 } },
+      })
     }
     if (target.pathname === "/api/v1/user/profile") return json({ dedicated_balance: 3 })
     if (target.pathname === "/api/v1/redeem/checkin") {
@@ -80,6 +83,8 @@ test("Apifuli 已签到、未开放与用量窗口按站点返回", async () => 
 
     const usage = await plugin.auth.usage(async () => auth)
     expect(usage.balance).toBe("8.00 CNY")
+    expect(usage.windows.some(item => item.name === "额度")).toBe(true)
+    expect(usage.windows.some(item => item.name === "今日消费")).toBe(true)
     const window = usage.windows.find(item => item.name === "每日签到")
     expect(window.display).toBe("今日已签到 · 连续 4 天")
     expect(window.resetsAt).toBe(nextBeijingMidnight())
