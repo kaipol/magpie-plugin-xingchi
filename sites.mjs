@@ -30,6 +30,20 @@ export const SITES = Object.freeze({
       claimPath: "/api/checkin",
     }),
   }),
+  apifuli: Object.freeze({
+    id: "apifuli",
+    name: "Apifuli",
+    baseUrl: "https://apifuli.com/v1",
+    panelSite: "https://apifuli.com",
+    // 面板里的兑换/签到：GET 状态与历史、POST 领取，路径在 /api/v1 下。
+    checkin: Object.freeze({
+      style: "redeem",
+      statusPath: "/redeem/checkin",
+      claimPath: "/redeem/checkin",
+    }),
+    // 该站只适配签到和常规供应商能力，不做轮次学习与历史封装。
+    conversationLimits: false,
+  }),
 })
 
 export function resolveSite(id = "xingchi") {

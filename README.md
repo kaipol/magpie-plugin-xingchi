@@ -1,15 +1,17 @@
 # magpie-plugin-xingchi
 
-星驰、ChatflowsAI 与 OmniAI 编程网关的 magpie / OpenCode 供应商插件。
+星驰、ChatflowsAI、OmniAI 与 Apifuli 编程网关的 magpie / OpenCode 供应商插件。
 
 | 站点 | API 网关 | 账号面板 |
 | --- | --- | --- |
 | Xingchi（星驰） | <https://api.xingchiapi.com> | <https://xingchiapi.com> |
 | ChatflowsAI | <https://ai.chatflowsai.com> | <https://ai.chatflowsai.com> |
 | OmniAI | <https://sub.omniai.cc> | <https://sub.omniai.cc> |
+| Apifuli（AI福利站） | <https://apifuli.com> | <https://apifuli.com> |
 
-三个站点共用 Responses 协议适配与动态对话限制处理。下面带日期的线上实测记录来自星驰，
-不代表另外两个站点也已完成真实账号验证；新站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
+四个站点共用 Responses 协议适配与签到处理；动态对话限制只用于需要的站点，
+Apifuli 明确关闭轮次学习与历史封装。下面带日期的线上实测记录来自星驰，
+不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
 三件网关特有的事：**User-Agent 白名单**、**Responses 协议改写**和**每日签到**。
@@ -18,7 +20,7 @@
 
 ```sh
 magpie plugin add kaipol/magpie-plugin-xingchi      # 从 GitHub 装
-magpie plugin login xingchi                        # 或 chatflowsai / omniai
+magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli
 magpie provider test xingchi                       # 冒烟
 magpie quota                                       # 看额度
 ```
@@ -29,29 +31,32 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-xingchi
 ```
 
-插件向 Magpie 提供三个**独立供应商**，分别登录、分别保存账号：
+插件向 Magpie 提供四个**独立供应商**，分别登录、分别保存账号：
 
 | 供应商 | 登录命令 | 模型 id 前缀 |
 | --- | --- | --- |
 | `xingchi` | `magpie plugin login xingchi` | `xingchi/…` |
 | `chatflowsai` | `magpie plugin login chatflowsai` | `chatflowsai/…` |
 | `omniai` | `magpie plugin login omniai` | `omniai/…` |
+| `apifuli` | `magpie plugin login apifuli` | `apifuli/…` |
 
 每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
 分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
+Apifuli 只适配签到和常规供应商能力，**不使用对话轮次学习与历史封装**。
 
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
 
-`userAgent`、`historyPacking` 等通用选项作用于三个供应商。`baseUrl`、`panelBaseUrl`
-只覆盖星驰地址，不会把 ChatflowsAI 或 OmniAI 的账号改道到这个地址。
+`userAgent`、`historyPacking` 等通用选项作用于四个供应商。`baseUrl`、`panelBaseUrl`
+只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
 
 旧版本曾把三个站点合并在 `xingchi` 供应商下登录。那批账号仍可继续使用：
 `xingchi` 会按账号里的站点标记路由，无需重新登录；新账号请使用各自的供应商。
 
 动态轮次和模型回复预算继续按实际网关、key 和模型分别缓存，分组缓存也按站点隔离。
-Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
+Apifuli 不写这些观察值，请求始终带原始历史发送。Codex 续接钩子会读取各供应商账号
+和实际模型分组的观察值。
 
 ## 三种登录方式
 
@@ -123,7 +128,7 @@ magpie plugin login chatflowsai  # ChatflowsAI 是另一个供应商
 
 插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie。同一供应商内不同邮箱
 会被存成不同账号，在供应商页和路由组里可以分别选、分别签到、分别看额度；
-同一供应商用同一个邮箱重复登录则是更新原账号。三个供应商之间账号完全独立，互不覆盖。
+同一供应商用同一个邮箱重复登录则是更新原账号。四个供应商之间账号完全独立，互不覆盖。
 
 ### 专属额度
 
@@ -148,7 +153,7 @@ copy(JSON.stringify({
 插件会用会话去面板的 `/api/v1/keys` 里自动挑一把现成的，没有就建一把。
 
 ```sh
-magpie plugin login xingchi   # 或 chatflowsai / omniai，选对应供应商的「网页令牌」
+magpie plugin login xingchi   # 或 chatflowsai / omniai / apifuli，选对应供应商的「网页令牌」
 ```
 
 之后：
@@ -164,6 +169,7 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | Xingchi | `GET/POST /api/v1/user/checkin` | 由面板返回；通常北京时间 0 点重置 |
 | ChatflowsAI | `GET /api/checkin/status`、`POST /api/checkin` | 由站点返回；实测每日 12:00 重置，固定 50 额度 |
 | OmniAI | 同上 | 由站点返回；实测每日 0:00 重置，金额与连续天数随状态变化 |
+| Apifuli | `GET/POST /api/v1/redeem/checkin` | 由面板返回；北京时间 0 点重置，连续签到逐日提高人民币余额 |
 
 星驰的接口返回：
 
@@ -181,6 +187,14 @@ ChatflowsAI 与 OmniAI 的接口返回（字段按站点略有增减，插件按
 | `POST /api/checkin` | `{ code: 0, data: { amount, … } }` |
 | 重复领取 | HTTP 409 或 `{ code: 409, message }` |
 | 站点未部署签到 | HTTP 404 |
+
+Apifuli 的接口返回：
+
+| 接口 | 返回 |
+| --- | --- |
+| `GET /api/v1/redeem/checkin?month=YYYY-MM&page=1&page_size=1` | `{ enabled, checked_in, reward, consecutive_days, rewards, records }` |
+| `POST /api/v1/redeem/checkin` | `{ code: 0, data: { reward, consecutive_days, checked_in } }` |
+| 重复领取 | HTTP 409 或错误消息含「已签到/已领取」 |
 
 插件把结果映射成 magpie 的签到语义：
 
@@ -290,6 +304,10 @@ Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
 `chat/completions` 形态的请求体（含 `messages`）原样放行。
 
 #### 会话轮次限制
+
+本节只适用于启用该能力的供应商。**Apifuli 不参与**：插件不读取也不写入它的轮次观察值，
+不封装历史、不因超限重试，请求按原始历史发送（仍会做 `store`、`previous_response_id`
+和 system/developer 角色等协议改写）。
 
 插件根据上游反馈动态学习会话上限，不固定为 20 或 100 轮：
 
@@ -469,7 +487,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 1. 确认本机能运行 `node` 和支持 `app-server`、`Stop` 钩子的 `codex`。
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`
    （默认 `~/.codex/hooks.json`），保留已有钩子，并把脚本路径改成实际的绝对路径。示例的 `--all-projects`
-   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/` 或 `omniai/` 模型的本机 Codex 会话，
+   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/` 或 `apifuli/` 模型的本机 Codex 会话，
    包括其他项目和 Git worktree。
    如需限制在单个目录，把 `--all-projects` 换成该目录的绝对路径。重新打开 Codex，并在钩子管理界面审核此命令。
 3. 在 Magpie 中保存 `codexAutoHandoff: true`。示例中的 `magpie` 模式会在每次运行时读取插件的已保存选项，

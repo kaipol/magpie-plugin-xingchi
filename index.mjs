@@ -241,9 +241,41 @@ async function panelApiRequest(panelBase, path, options = {}) {
   return requestPanelUrl(panelApiUrl(panelBase, path), options)
 }
 
-// 星驰用面板自带的 /user/checkin；另外两个站点用自定义签到页的 /api/checkin 系列。
+// 星驰用面板自带的 /user/checkin；ChatflowsAI/OmniAI 用自定义签到页的
+// /api/checkin 系列；Apifuli 用面板里的 /redeem/checkin。
 function checkinMode(site) {
-  return site?.checkin?.style === "custom" ? "custom" : "panel"
+  const style = site?.checkin?.style
+  return style === "custom" || style === "redeem" ? style : "panel"
+}
+
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+
+function beijingMonth(now = Date.now()) {
+  return new Date(now + BEIJING_OFFSET_MS).toISOString().slice(0, 7)
+}
+
+// 北京时间下一个 00:00，作为签到重置时间返回。
+function nextBeijingMidnight(now = Date.now()) {
+  const shifted = new Date(now + BEIJING_OFFSET_MS)
+  shifted.setUTCHours(24, 0, 0, 0)
+  return new Date(shifted.getTime() - BEIJING_OFFSET_MS).toISOString()
+}
+
+// Apifuli 的兑换/签到状态：reward 是人民币余额，连续天数在 consecutive_days。
+function redeemCheckinData(state) {
+  const status = state?.data ?? {}
+  const amount = Number(status.reward)
+  const streak = Number(status.consecutive_days)
+  return {
+    status,
+    enabled: status.enabled !== false,
+    checkedIn: status.checked_in === true,
+    amount: Number.isFinite(amount) ? amount : undefined,
+    streak: Number.isFinite(streak) ? streak : undefined,
+    until: typeof status.next_reset_at === "string" && status.next_reset_at
+      ? status.next_reset_at
+      : nextBeijingMidnight(),
+  }
 }
 
 // 自定义签到状态：两站字段不完全相同，按实际返回取值，不写死金额或重置时间。
@@ -981,11 +1013,13 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
 
   // 网关用量请求最多 15 秒；面板读取和续期共享 3 秒，给宿主的 20 秒上限留余量。
   const signal = AbortSignal.timeout(3000)
-  const custom = checkinMode(site) === "custom"
+  const mode = checkinMode(site)
   const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
-  const readCheckin = (token) => custom
+  const readCheckin = (token) => mode === "custom"
     ? panelApiRequest(panelBase, site.checkin.statusPath, { token, ua, signal }).catch(() => null)
-    : read("/user/checkin", token)
+    : mode === "redeem"
+      ? read(`${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`, token)
+      : read("/user/checkin", token)
   let [checkin, profile] = await Promise.all([
     readCheckin(token),
     read("/user/profile", token),
@@ -1005,7 +1039,7 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
 
   const windows = []
   if (checkin?.ok) {
-    if (custom) {
+    if (mode === "custom") {
       const summary = customCheckinData(checkin)
       if (summary.enabled) {
         windows.push({
@@ -1016,6 +1050,18 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
               ? `今日可签到${summary.amount !== undefined ? ` · 奖励 ${summary.amount} 额度` : ""}`
               : "今日暂不可签到",
           ...(summary.until ? { resetsAt: summary.until } : {}),
+          aside: true,
+        })
+      }
+    } else if (mode === "redeem") {
+      const summary = redeemCheckinData(checkin)
+      if (summary.enabled) {
+        windows.push({
+          name: "每日签到",
+          display: summary.checkedIn
+            ? `今日已签到${summary.streak !== undefined ? ` · 连续 ${summary.streak} 天` : ""}`
+            : `今日可签到${summary.amount !== undefined ? ` · 奖励 ¥${summary.amount}` : ""}`,
+          resetsAt: summary.until,
           aside: true,
         })
       }
@@ -1099,7 +1145,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   const loginSite = options?.panelBaseUrl ? panelBase : site.panelSite
   // Responses 可选预设 UA；Claude 请求沿用真实客户端发送的 UA。
   const userAgent = resolveUserAgent(options?.userAgent)
-  const historyPacking = options?.historyPacking !== false
+  // Apifuli 只适配签到与常规供应商能力，不做轮次学习与历史封装。
+  const conversationLimits = site.conversationLimits !== false
+  const historyPacking = conversationLimits && options?.historyPacking !== false
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
   const groupRoutes = new Map()
@@ -1350,9 +1398,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
 
         const ua = pickUserAgent(null, userAgent)
-        const custom = checkinMode(site) === "custom"
-        const statusPath = custom ? site.checkin.statusPath : "/user/checkin"
-        const readState = (token) => custom
+        const mode = checkinMode(site)
+        const statusPath = mode === "custom"
+          ? site.checkin.statusPath
+          : mode === "redeem"
+            ? `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`
+            : "/user/checkin"
+        const readState = (token) => mode === "custom"
           ? panelApiRequest(panelBase, statusPath, { token, ua })
           : panelRequest(panelBase, statusPath, { token, ua })
         let token = String(panelTokenOf(auth) ?? "").trim()
@@ -1400,7 +1452,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           }
         }
 
-        if (custom) {
+        if (mode === "custom") {
           if (!panelSucceeded(state)) {
             return {
               outcome: "failed",
@@ -1444,6 +1496,57 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             return {
               outcome: "done",
               ...(summary.until ? { until: summary.until } : {}),
+              message: "今天已经签过到了",
+            }
+          }
+          return {
+            outcome: "failed",
+            message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
+          }
+        }
+
+        if (mode === "redeem") {
+          if (!panelSucceeded(state)) {
+            return {
+              outcome: "failed",
+              message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
+            }
+          }
+          const summary = redeemCheckinData(state)
+          if (!summary.enabled) {
+            return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
+          }
+          if (summary.checkedIn) {
+            return {
+              outcome: "done",
+              streak: summary.streak,
+              until: summary.until,
+              message: `今天已签到${summary.streak !== undefined ? `，连续 ${summary.streak} 天` : ""}`,
+            }
+          }
+
+          let claim
+          try {
+            claim = await panelRequest(panelBase, site.checkin.claimPath, { method: "POST", token, ua })
+          } catch (err) {
+            return { outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` }
+          }
+          if (panelSucceeded(claim)) {
+            const credit = Number(claim.data?.reward ?? summary.amount)
+            const streak = Number(claim.data?.consecutive_days ?? summary.streak)
+            return {
+              outcome: "claimed",
+              credit: Number.isFinite(credit) ? credit : undefined,
+              streak: Number.isFinite(streak) ? streak : undefined,
+              until: summary.until,
+              message: `签到成功，获得 ¥${Number.isFinite(credit) ? credit : 0} 余额`,
+            }
+          }
+          if (claim.status === 409 || claim.code === 409 ||
+              /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))) {
+            return {
+              outcome: "done",
+              until: summary.until,
               message: "今天已经签过到了",
             }
           }
@@ -1594,7 +1697,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                     countResponsesModelTurns(parsed.input) > 0)
                   const url = input?.url ?? String(input)
                   const credential = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? headers.get("x-api-key")
-                  if (credential) {
+                  if (conversationLimits && credential) {
                     scope = turnLimitScope(url, credential, parsed.model)
                     modelScope = turnLimitScope(url, credential, parsed.model, "model")
                   }
@@ -1614,7 +1717,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const sentHistory = scope ? JSON.parse(serialized).input : undefined
               const sentModels = countResponsesModelTurns(sentHistory)
               const rememberFeedback = async feedback => {
-                if (!feedback) return
+                if (!conversationLimits || !feedback) return
                 if (feedback.metric === "user") return turnLimits.remember(scope, feedback.limit)
                 if (feedback.limit === undefined && sentModels === 0) return
                 // A reported model count is a rejected count, not an exact ceiling. Back off conservatively.
@@ -1899,6 +2002,10 @@ export const ChatflowsAIPlugin = (input, options = {}) =>
 
 export const OmniAIPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.omniai)
+
+// Apifuli 只接入签到与常规供应商能力；不启用轮次学习和历史封装。
+export const ApifuliPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.apifuli)
 
 // 星驰供应商；旧版合并供应商保存的带 metadata.site 账号仍按原站点路由，
 // 这些账号的凭据写回 xingchi，不迁移、不丢失。
