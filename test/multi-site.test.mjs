@@ -294,6 +294,45 @@ test("自定义签到已领取或未开放时不再领取，并返回对应语�
   })
 })
 
+test("ChatflowsAI 网关 usage 全为零时改用面板统计显示消耗", async () => {
+  await withFetch(async (url) => {
+    const target = new URL(String(url))
+    expect(target.origin).toBe(new URL(SITES.chatflowsai.baseUrl).origin)
+    if (target.pathname === "/v1/usage") {
+      return Response.json({
+        balance: 1527.76, remaining: 1527.76, unit: "USD", mode: "unrestricted",
+        daily_usage: [],
+        usage: {
+          today: { requests: 0, total_tokens: 0, actual_cost: 0, cost: 0 },
+          total: { requests: 0, total_tokens: 0, actual_cost: 0, cost: 0 },
+        },
+      })
+    }
+    if (target.pathname === "/api/v1/usage/dashboard/stats") {
+      return json({
+        today_requests: 86, today_tokens: 1840579,
+        today_actual_cost: 1.03428969, today_cost: 3.4476323,
+        total_actual_cost: 122.23556266, total_cost: 396.6894214,
+      })
+    }
+    if (target.pathname === "/api/checkin/status" || target.pathname === "/api/v1/user/profile") {
+      return new Response("{}", { status: 404 })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const usage = await plugin.auth.usage(async () => ({
+      type: "oauth", access: "cf-key", panelToken: "cf-jwt", metadata: { site: "chatflowsai" },
+    }))
+    expect(usage.balance).toBe("1527.76 USD")
+    const quota = usage.windows.find(item => item.name === "额度")
+    expect(quota.amount).toBeCloseTo(122.23556266)
+    expect(quota.display).toContain("122.24 / 1650.00 USD")
+    const today = usage.windows.find(item => item.name === "今日消费")
+    expect(today.display).toBe("1.03 USD · 86 次请求 · 1840579 tokens")
+  })
+})
+
 test("新站普通响应分别学习轮数，重新加载后读取各自的持久缓存", async () => {
   await withDirectory(async directory => {
     const sent = { chatflowsai: [], omniai: [], xingchi: [] }

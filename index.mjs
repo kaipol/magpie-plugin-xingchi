@@ -1006,6 +1006,33 @@ async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
   }
 }
 
+// 面板的账号级用量统计。ChatflowsAI 等站点的网关 /v1/usage 只给余额，
+// usage.today 全为 0；面板的 dashboard/stats 才有真实消耗。
+async function readPanelUsageStats(panelBase, auth, ua) {
+  const token = String(panelTokenOf(auth) ?? "").trim()
+  if (!token) return null
+  const signal = AbortSignal.timeout(3000)
+  const read = (path) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
+  let dashboard = true
+  let res = await read("/usage/dashboard/stats")
+  if (!res?.ok) {
+    dashboard = false
+    res = await read("/usage/stats?period=today")
+  }
+  if (!res?.ok) return null
+  const data = res.data ?? {}
+  const num = (value) => {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : undefined
+  }
+  return {
+    todayRequests: num(data.today_requests ?? data.total_requests),
+    todayTokens: num(data.today_tokens ?? data.total_tokens),
+    todayCost: num(data.today_actual_cost ?? data.today_cost ?? data.total_actual_cost ?? data.total_cost),
+    totalCost: dashboard ? num(data.total_actual_cost ?? data.total_cost) : undefined,
+  }
+}
+
 // 面板数据只用于账号卡片展示，不参与路由。
 async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerId) {
   const token = String(panelTokenOf(auth) ?? "").trim()
@@ -1307,12 +1334,15 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         if (!key) return { error: "没有登录", windows: [] }
         const ua = pickUserAgent(null, userAgent)
         try {
+          // 面板统计与网关余额并行读取，不给 20 秒上限增加额外串行等待。
+          const panelStatsPromise = readPanelUsageStats(panelBase, auth, ua)
           const res = await fetch(`${baseUrl}/usage`, {
             headers: { authorization: `Bearer ${key}`, "user-agent": ua },
             signal: AbortSignal.timeout(15000),
           })
           if (!res.ok) return { error: `${site.name} answered ${res.status}`, windows: [] }
           const u = await res.json()
+          const panelStats = await panelStatsPromise
 
           const quota = u?.quota ?? {}
           const unit =
@@ -1327,8 +1357,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           const used = Number(quota.used)
 
           const today = u?.usage?.today ?? {}
-          const requests = Number(today.requests)
-          const tokens = Number(today.total_tokens)
+          let requests = Number(today.requests)
+          let tokens = Number(today.total_tokens)
 
           // 各天的花费。网关的 usage.total 是它们的和；拿不到就按天累加。
           const days = Array.isArray(u?.daily_usage) ? u.daily_usage : []
@@ -1336,9 +1366,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             days.reduce((a, d) => a + Number(d?.actual_cost ?? d?.cost ?? 0) || 0, 0)
           const totalUsage = u?.usage?.total ?? {}
           let spent = Number(totalUsage.actual_cost ?? totalUsage.cost)
-          if (!Number.isFinite(spent)) spent = sumDays()
+          if (!Number.isFinite(spent) || spent === 0) spent = panelStats?.totalCost ?? sumDays()
           let todayCost = Number(today.actual_cost ?? today.cost)
-          if (!Number.isFinite(todayCost)) todayCost = sumDays()
+          if (!Number.isFinite(todayCost) || todayCost === 0) {
+            todayCost = panelStats?.todayCost ?? todayCost
+          }
+          if (!Number.isFinite(requests) || requests === 0) requests = panelStats?.todayRequests
+          if (!Number.isFinite(tokens) || tokens === 0) tokens = panelStats?.todayTokens
 
           const windows = []
 

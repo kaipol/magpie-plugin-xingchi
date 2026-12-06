@@ -655,6 +655,13 @@ xhigh / max（magpie 还会自己加一个 ultra，它发出去时按 max 处理
 | **每日签到 今日已签到 · 累计 N 次 ↻ 明天 00:00** | 面板的 `/user/checkin` |
 | **余额 X USD** | 顶层的 `balance`，magpie 据此画「余额走势」曲线 |
 
+**网关用量为零时的面板回退。** 部分站点（实测 ChatflowsAI）的网关 `/v1/usage`
+只返回余额，`usage.today` / `usage.total` 全为 0，真实消耗只在面板的
+`/api/v1/usage/dashboard/stats` 里。插件在网关字段为 0 或缺失时并行读取该面板统计
+（旧版本回退 `/api/v1/usage/stats?period=today`），用 `today_actual_cost`、
+`total_actual_cost`、`today_requests`、`today_tokens` 补上「额度」和「今日消费」。
+这需要面板令牌，即浏览器登录或网页令牌方式；只有 API key 的账号没有这份面板数据。
+
 **关于走势图。** magpie 的规则是：一张卡片**有窗口时，曲线画的是窗口的**，没有窗口
 才画余额的曲线（`noteCardHistory`：`q.Balance != "" && len(q.Windows) == 0`）。
 所以插件把额度窗口的「剩余」做成**正好等于钱包余额**——窗口的
