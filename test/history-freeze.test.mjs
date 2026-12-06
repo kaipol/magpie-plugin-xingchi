@@ -53,6 +53,7 @@ test("图片与未决工具在冻结时保留，图片不进入文本记录", ()
   const pending = { type: "function_call", call_id: "still-pending", name: "read", arguments: "{}" }
   input.push(pending)
   const packed = packResponsesHistory(input, undefined, 100)
+  expect(blocks(packed).length).toBeGreaterThan(0)
   expect(imagesOf(packed)).toEqual(imagesOf(input))
   expect(packed.includes(pending)).toBe(true)
   for (const block of blocks(packed)) {

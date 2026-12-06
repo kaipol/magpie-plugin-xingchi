@@ -31,9 +31,9 @@ import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { openBrowserSession } from "./browser.mjs"
-import { countResponsesModelTurns, packResponsesHistory } from "./history.mjs"
+import { countResponsesModelTurns, countUserInputs, isPersonalUserInput, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
-import { inspectStreamTurnLimit } from "./stream-limits.mjs"
+import { bufferStreamResponse, inspectStreamTurnLimit } from "./stream-limits.mjs"
 import { SITES, resolveSite, siteAccount } from "./sites.mjs"
 
 const BASE_URL = SITES.xingchi.baseUrl
@@ -729,6 +729,7 @@ function itemText(item) {
 // 把 Responses 请求体改写成网关能接受的形式。
 function normalizeResponsesBody(text, {
   historyPacking = true, maxTurns, maxModelTurns, preserveMax = false, forceXhigh = false,
+  aggressive = false, userInputOnly = false,
 } = {}) {
   let body
   try {
@@ -783,7 +784,9 @@ function normalizeResponsesBody(text, {
     }
   }
 
-  if (historyPacking) body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns)
+  if (historyPacking) {
+    body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns, { aggressive, userInputOnly })
+  }
   return JSON.stringify(body)
 }
 
@@ -1047,12 +1050,63 @@ async function readPanelUsageStats(panelBase, auth, ua) {
   }
 }
 
+const autoCheckinDays = new Map()
+
+// magpie 的每日签到是逐个供应商的开关（settings.json 的 pluginCheckins），
+// 新加的 apikey.casa 默认不在里面。额度刷新时顺带补签一次，按北京日去重，
+// 失败 30 分钟后再试；签到失败不影响额度读取。
+async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
+  if (site.autoCheckin !== true || checkinMode(site) !== "redeem") return
+  const key = apiKeyOf(auth)
+  const token = String(panelTokenOf(auth) ?? "").trim()
+  if (!key || !token) return
+  const day = new Date(Date.now() + BEIJING_OFFSET_MS).toISOString().slice(0, 10)
+  const cacheKey = `${site.id}:${key}`
+  const cached = autoCheckinDays.get(cacheKey)
+  if (cached?.day === day && (cached.done || cached.nextAt > Date.now())) return
+  if (cached?.day === day && cached.running) return cached.running
+  const run = (async () => {
+    let done = false
+    const nextAt = Date.now() + 30 * 60 * 1000
+    try {
+      const signal = AbortSignal.timeout(5000)
+      const read = (value) => panelRequest(
+        panelBase,
+        `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`,
+        { token: value, ua, signal },
+      )
+      const state = await read(token)
+      // 401 交给 auth.refresh / readPanelUsageWindows 处理，避免两个
+      // 并发任务拿同一个 refresh_token 各换一次、互相作废。
+      if (!state.ok) return
+      const summary = redeemCheckinData(state)
+      if (!summary.enabled || summary.checkedIn) {
+        done = true
+        return
+      }
+      const claim = await panelRequest(
+        panelBase,
+        site.checkin.claimPath,
+        { method: "POST", token, ua, signal },
+      )
+      done = panelSucceeded(claim) || claim.status === 409 || claim.code === 409 ||
+        /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))
+    } catch {
+      // 留给额度刷新下一次重试。
+    } finally {
+      autoCheckinDays.set(cacheKey, { day, done, nextAt, running: null })
+    }
+  })()
+  autoCheckinDays.set(cacheKey, { day, done: false, nextAt: 0, running: run })
+  return run
+}
+
 // 面板数据只用于账号卡片展示，不参与路由。
 async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerId) {
   const token = String(panelTokenOf(auth) ?? "").trim()
-  if (!token) return []
+  if (!token) return { windows: [], balance: undefined }
 
-  // 网关用量请求最多 15 秒；面板读取和续期共享 3 秒，给宿主的 20 秒上限留余量。
+  // 网关用量请求最多 9 秒；面板读取和续期共享 3 秒，给宿主的 20 秒上限留余量。
   const signal = AbortSignal.timeout(3000)
   const mode = checkinMode(site)
   const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
@@ -1127,7 +1181,8 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
   if (Number.isFinite(dedicated)) {
     windows.push({ name: "专属额度", display: `${dedicated.toFixed(2)} 额度`, aside: true })
   }
-  return windows
+  const balance = profile?.ok ? Number(profile.data?.balance) : NaN
+  return { windows, balance: Number.isFinite(balance) ? balance : undefined }
 }
 
 // 三种登录方式下凭据存放的位置不一样，这里统一读出来：
@@ -1179,6 +1234,109 @@ export const _internal = {
   DEFAULT_UA,
 }
 
+// 只缓冲 Responses 的 SSE。Chat Completions 用 [DONE] 结束，现有扫描器
+// 不把它当终止事件，整段等待会误判成中断。
+function isResponsesStreamRequest(input, fetched) {
+  if (!fetched.ok || !fetched.headers.get("content-type")?.includes("text/event-stream")) return false
+  return /\/responses(?:[?#]|$)/.test(String(input?.url ?? input))
+}
+
+// 把 200 流里的上游错误映射成 magpie 能识别的状态：429 会歇账号，
+// 5xx 会换下一个成员，400 是请求本身的问题，不换供应商。
+function streamFailureStatus(message) {
+  const text = String(message ?? "")
+  if (/rate limit|too many requests|限流|请求过于频繁/i.test(text)) return 429
+  if (/context|too long|prompt is too long|exceeds|max.*token|token.*limit/i.test(text)) return 400
+  return 502
+}
+
+function upstreamFailureResponse(status, message) {
+  return Response.json({
+    error: {
+      type: "upstream_error",
+      code: "upstream_stream_failed",
+      message: String(message || "上游在回复完成前中断").slice(0, 1000),
+    },
+  }, { status })
+}
+
+// 上游已完整读完，再原样交给 magpie。去掉 content-length/encoding：
+// fetch 已解压，继续保留会按压缩字节去解一份明文。
+function bufferedReplyResponse(fetched, buffered) {
+  const headers = new Headers(fetched.headers)
+  for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name)
+  const response = new Response(buffered.body, {
+    status: fetched.status,
+    statusText: fetched.statusText,
+    headers,
+  })
+  for (const name of ["url", "redirected", "type"]) {
+    Object.defineProperty(response, name, { value: fetched[name] })
+  }
+  return response
+}
+
+const userTurnWindows = new Map()
+
+function userInputFingerprint(item) {
+  return createHash("sha256").update(JSON.stringify(item)).digest("hex")
+}
+
+function userTurnSessionKey(headers, url, input) {
+  const session = headers.get("x-magpie-session") || headers.get("x-magpie-conversation") || ""
+  if (session) return session
+  const first = input.find(isPersonalUserInput)
+  return createHash("sha256")
+    .update(`${url}|${first ? userInputFingerprint(first) : ""}`).digest("hex")
+}
+
+// 每个会话只在新的一条“用户亲自输入”出现时记一次；工具续发沿用上一条
+// 输入，不会重复计数。滚动窗口按请求到达时间近似用户实际输入时间。
+function checkUserTurnWindow(sessionKey, input, rule, now = Date.now()) {
+  const last = [...input].reverse().find(isPersonalUserInput)
+  if (!last) return { allowed: true, count: 0 }
+  const fingerprint = userInputFingerprint(last)
+  let state = userTurnWindows.get(sessionKey)
+  if (!state) {
+    state = { stamps: [], last: "" }
+    userTurnWindows.set(sessionKey, state)
+  }
+  state.stamps = state.stamps.filter(stamp => now - stamp < rule.windowMs)
+  if (state.last === fingerprint) return { allowed: true, count: state.stamps.length }
+  if (state.stamps.length >= rule.max) {
+    return {
+      allowed: false,
+      count: state.stamps.length,
+      retryAfter: Math.max(0, state.stamps[0] + rule.windowMs - now),
+    }
+  }
+  state.stamps.push(now)
+  state.last = fingerprint
+  return { allowed: true, count: state.stamps.length }
+}
+
+function chatflowsTurnLimitMessage(rule, retryAfter) {
+  const minutes = Math.max(1, Math.ceil((retryAfter || rule.windowMs) / 60000))
+  return `ChatflowsAI 每个会话在 1 小时内最多 ${rule.max} 次用户输入，当前窗口已满。` +
+    `请换一个窗口，或使用 /new /clear 开始新会话；约 ${minutes} 分钟后本窗口会释放一次额度。`
+}
+
+function sessionTurnLimitResponse(message) {
+  return Response.json({
+    error: { code: "session_turn_limit_exceeded", message },
+  }, { status: 400 })
+}
+
+// 上游明确说“1 小时 / 100 次”时不要再做历史重排重试：这是滚动速率限制，
+// 不是历史长度限制，重排不会让它提前解除。
+function isHourlyUserLimit(message, rule) {
+  const text = String(message ?? "")
+  if (!rule || rule.unit !== "user" || !rule.max) return false
+  return /(?:1\s*小时|一小时|60\s*分钟|hour|hourly)/i.test(text) &&
+    new RegExp(`(?:^|\\D)${rule.max}(?:\\D|$)`).test(text) &&
+    /(?:用户|user|输入|input|轮|turn)/i.test(text)
+}
+
 function createSitePlugin(input, options, site, turnLimits, providerId = site.id) {
   const magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
   const baseUrl = String(options?.baseUrl ?? site.baseUrl).replace(/\/+$/, "")
@@ -1191,6 +1349,11 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   const historyPacking = conversationLimits && options?.historyPacking !== false
   // 默认保留 GPT 的 max；只有显式关闭或上游明确拒绝时才降级 xhigh。
   const preserveMax = options?.preserveMax !== false
+  // ChatflowsAI 的 200 中断只有在本插件零输出时才允许 magpie 换成员。
+  const bufferStreams = site.bufferStreams === true && options?.bufferChatflowsStream !== false
+  // ChatflowsAI 只按用户亲自输入计数；其他站点继续用原有的自适应模型轮数。
+  const userTurnLimit = site.turnLimit?.unit === "user" ? site.turnLimit : undefined
+  const modelTurnLimits = site.turnLimit?.modelActions !== false
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
   const groupRoutes = new Map()
@@ -1350,15 +1513,31 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         if (!key) return { error: "没有登录", windows: [] }
         const ua = pickUserAgent(null, userAgent)
         try {
-          // 面板统计与网关余额并行读取，不给 20 秒上限增加额外串行等待。
+          // 面板统计、面板余额/签到、网关余额同时读。网关慢或超时也不能
+          // 把整个 usage 拖过 magpie 的 20 秒上限：面板有数据就照常显示。
           const panelStatsPromise = readPanelUsageStats(panelBase, auth, ua)
-          const res = await fetch(`${baseUrl}/usage`, {
-            headers: { authorization: `Bearer ${key}`, "user-agent": ua },
-            signal: AbortSignal.timeout(15000),
-          })
-          if (!res.ok) return { error: `${site.name} answered ${res.status}`, windows: [] }
-          const u = await res.json()
-          const panelStats = await panelStatsPromise
+          const panelPromise = readPanelUsageWindows(input, auth, panelBase, ua, site, providerId)
+            .catch(() => ({ windows: [], balance: undefined }))
+          // apikey.casa 这类新供应商的 magpie 签到开关默认不在列表里，
+          // 额度刷新时顺带补签；失败不影响额度读取。
+          void autoRedeemCheckin(input, auth, panelBase, site, providerId, ua)
+          let u = {}
+          let gatewayError = ""
+          try {
+            const res = await fetch(`${baseUrl}/usage`, {
+              headers: { authorization: `Bearer ${key}`, "user-agent": ua },
+              signal: AbortSignal.timeout(9000),
+            })
+            if (res.ok) {
+              try { u = await res.json() } catch { gatewayError = `${site.name} returned invalid usage JSON` }
+            } else {
+              gatewayError = `${site.name} answered ${res.status}`
+            }
+          } catch (err) {
+            gatewayError = String(err?.message ?? err)
+          }
+          const [panelStats, panel] = await Promise.all([panelStatsPromise, panelPromise])
+          const windows = []
 
           const quota = u?.quota ?? {}
           const unit =
@@ -1367,8 +1546,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               : typeof quota.unit === "string"
                 ? quota.unit
                 : "USD"
-          const balance = Number(u?.balance ?? quota.remaining)
-          const remaining = Number(u?.remaining ?? quota.remaining)
+          let balance = Number(u?.balance ?? quota.remaining)
+          if (!Number.isFinite(balance)) balance = panel.balance
+          let remaining = Number(u?.remaining ?? quota.remaining)
+          if (!Number.isFinite(remaining)) remaining = panel.balance
           const limit = Number(quota.limit)
           const used = Number(quota.used)
 
@@ -1389,8 +1570,6 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           }
           if (!Number.isFinite(requests) || requests === 0) requests = panelStats?.todayRequests
           if (!Number.isFinite(tokens) || tokens === 0) tokens = panelStats?.todayTokens
-
-          const windows = []
 
           // 1) 额度：已用 / 总量 + 进度条
           //
@@ -1419,6 +1598,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               unit,
               display: `${spent.toFixed(2)} / ${granted.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
             })
+          } else if (Number.isFinite(balance)) {
+            windows.push({
+              name: "余额",
+              amount: balance,
+              unit,
+              display: `${balance.toFixed(2)} ${unit}`,
+            })
           }
 
           // 3) 今日消费
@@ -1429,9 +1615,12 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             windows.push({ name: "今日消费", display: bits.join(" · "), aside: true })
           }
 
-          windows.push(...await readPanelUsageWindows(input, auth, panelBase, ua, site, providerId))
+          windows.push(...panel.windows)
 
-          const out = { plan: u?.planName ?? u?.mode ?? null, windows }
+          if (gatewayError && windows.length === 0) {
+            return { error: gatewayError, windows: [] }
+          }
+          const out = { plan: u?.planName ?? u?.mode ?? (gatewayError ? "钱包余额" : null), windows }
 
           // 顶层余额：magpie 记历史，账号卡片据此画走势图
           const shown = Number.isFinite(balance) ? balance : remaining
@@ -1706,8 +1895,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             let canPack = false
             let maxRequested = false
             const packingOptions = async () => {
-              const [maxTurns, maxModelTurns] = await Promise.all([turnLimits.get(scope), turnLimits.get(modelScope)])
-              return { historyPacking, maxTurns, maxModelTurns, preserveMax }
+              const learnedTurns = scope ? await turnLimits.get(scope) : undefined
+              const maxTurns = isTurnLimit(learnedTurns) ? learnedTurns : userTurnLimit?.max
+              const maxModelTurns = modelTurnLimits && modelScope
+                ? await turnLimits.get(modelScope) : undefined
+              return {
+                historyPacking, maxTurns, maxModelTurns, preserveMax,
+                userInputOnly: userTurnLimit?.includeToolResults === false,
+              }
             }
             if (body != null && !multipart) {
               const sourceBody = body
@@ -1753,7 +1948,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                   const credential = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? headers.get("x-api-key")
                   if (conversationLimits && credential) {
                     scope = turnLimitScope(url, credential, parsed.model)
-                    modelScope = turnLimitScope(url, credential, parsed.model, "model")
+                    if (modelTurnLimits) {
+                      modelScope = turnLimitScope(url, credential, parsed.model, "model")
+                    }
                   }
                 }
               } catch {}
@@ -1765,6 +1962,24 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             // fetch 不会像 Authorization 一样自动从跨域重定向移除 x-api-key。
             const redirect = headers.has("x-api-key") ? "manual" : init?.redirect
 
+            // ChatflowsAI 的滚动窗口：只在新用户输入出现时计数，工具续发不计。
+            if (userTurnLimit && conversationLimits && replayable &&
+                !headers.get("x-magpie-subagent") && !headers.get("x-magpie-parent-subagent")) {
+              try {
+                const history = JSON.parse(serialized).input
+                const original = JSON.parse(originalText).input
+                if (Array.isArray(history)) {
+                  // 没有会话头时用打包前的首条用户输入做键，避免归档换掉首条后丢计数。
+                  const keyed = Array.isArray(original) ? original : history
+                  const sessionKey = userTurnSessionKey(headers, String(input?.url ?? input), keyed)
+                  const gate = checkUserTurnWindow(sessionKey, history, userTurnLimit)
+                  if (!gate.allowed) {
+                    return sessionTurnLimitResponse(chatflowsTurnLimitMessage(userTurnLimit, gate.retryAfter))
+                  }
+                }
+              } catch {}
+            }
+
             let uaRetried = false
             let turnRetried = false
             let maxRetried = false
@@ -1774,6 +1989,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const rememberFeedback = async feedback => {
                 if (!conversationLimits || !feedback) return
                 if (feedback.metric === "user") return turnLimits.remember(scope, feedback.limit)
+                if (!modelTurnLimits) return
                 if (feedback.limit === undefined && sentModels === 0) return
                 // A reported model count is a rejected count, not an exact ceiling. Back off conservatively.
                 const proposed = feedback.limit === undefined
@@ -1781,20 +1997,39 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 await turnLimits.remember(modelScope, proposed, "model")
               }
               const fetched = await fetch(input, { ...init, headers, body, redirect })
-              const canFallbackUa = !claudeRequest && fetched.status === 403 && replayable && !uaRetried &&
-                headers.get("user-agent") !== DEFAULT_UA
+              // ChatflowsAI 偶发 200 后中断。整段读完再交给 magpie：
+              // 成功时一次放出完整流，失败时这里仍是零输出，magpie 才会换成员。
+              const buffered = bufferStreams && isResponsesStreamRequest(input, fetched)
+                ? await bufferStreamResponse(fetched)
+                : null
+              const canFallbackUa = !claudeRequest &&
+                (fetched.status === 403 || buffered?.errorCode === "client_not_allowed") &&
+                replayable && !uaRetried && headers.get("user-agent") !== DEFAULT_UA
               const peekForMax = maxRequested && !maxRetried
-              const inspected = scope || canFallbackUa || peekForMax ? await inspectStreamTurnLimit(fetched,
-                (_limit, feedback) => rememberFeedback(feedback), {
-                  peek: (historyPacking && !turnRetried && canPack) || canFallbackUa || peekForMax,
-                })
-                : { response: fetched }
+              let inspected
+              if (buffered) {
+                inspected = {
+                  response: buffered.ok
+                    ? bufferedReplyResponse(fetched, buffered)
+                    : upstreamFailureResponse(streamFailureStatus(buffered.message), buffered.message),
+                  feedback: buffered.feedback,
+                  errorCode: buffered.errorCode,
+                  errorText: buffered.errorText,
+                  buffered: true,
+                }
+              } else {
+                inspected = scope || canFallbackUa || peekForMax ? await inspectStreamTurnLimit(fetched,
+                  (_limit, feedback) => rememberFeedback(feedback), {
+                    peek: (historyPacking && !turnRetried && canPack) || canFallbackUa || peekForMax,
+                  })
+                  : { response: fetched }
+              }
               const res = inspected.response
               let feedback = inspected.feedback
               let clientNotAllowed = inspected.errorCode === "client_not_allowed"
               let errorText = String(inspected.errorText ?? "")
               let outputStarted = false
-              if (replayable && feedback === undefined &&
+              if (!inspected.buffered && replayable && feedback === undefined &&
                   !res.headers.get("content-type")?.includes("text/event-stream") &&
                   (!res.ok || res.headers.get("content-type")?.includes("application/json"))) {
                 const peek = await res.clone().text()
@@ -1822,14 +2057,19 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 if (res.body) await res.body.cancel().catch(() => {})
                 continue
               }
+              // 滚动 1 小时的用户输入上限：历史重排不会解除，直接给出提示。
+              if (userTurnLimit && isHourlyUserLimit(errorText, userTurnLimit)) {
+                return sessionTurnLimitResponse(chatflowsTurnLimitMessage(userTurnLimit, userTurnLimit.windowMs))
+              }
               if (scope && feedback !== undefined) {
                 await rememberFeedback(feedback)
                 if (historyPacking && !turnRetried && !outputStarted) {
                   const limits = await packingOptions()
                   const retry = normalizeResponsesBody(originalText, limits)
                   const packed = JSON.parse(retry).input
+                  const packedUsers = countUserInputs(packed, { includeToolResults: !limits.userInputOnly })
                   if (retry !== serialized && Array.isArray(packed) &&
-                      (!isTurnLimit(limits.maxTurns) || packed.filter(item => item?.role === "user").length <= limits.maxTurns) &&
+                      (!isTurnLimit(limits.maxTurns) || packedUsers <= limits.maxTurns) &&
                       (limits.maxModelTurns === undefined || countResponsesModelTurns(packed) <= limits.maxModelTurns) &&
                       (feedback.metric !== "model" || countResponsesModelTurns(packed) < sentModels)) {
                     turnRetried = true

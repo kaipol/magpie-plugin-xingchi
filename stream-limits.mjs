@@ -1,6 +1,7 @@
 import { parseTurnFeedback } from "./turn-limits.mjs"
 
 const MAX_PREFIX_BYTES = 64 * 1024
+const MAX_BUFFER_BYTES = 24 * 1024 * 1024
 
 class StreamLimits {
   decoder = new TextDecoder()
@@ -151,4 +152,71 @@ export async function inspectStreamTurnLimit(response, onLimit, { peek = true, s
   const wrapped = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   for (const name of ["url", "redirected", "type"]) Object.defineProperty(wrapped, name, { value: response[name] })
   return { response: wrapped, limit, feedback, errorCode, errorText }
+}
+
+// Read a Responses SSE stream to its end before the caller sees a byte.
+//
+// Magpie holds a routing-group stream until its first content and only then
+// lets it through. If a gateway answers 200 and interrupts the stream after
+// that point, Magpie refuses to try the next member because output has
+// already reached the agent. Buffering here means a broken stream is still a
+// zero-output failure, so the plugin can return a real error status and the
+// routing group can fail over without duplicated text or tool calls.
+export async function bufferStreamResponse(response, { maxBytes = MAX_BUFFER_BYTES } = {}) {
+  if (!response.body) {
+    return {
+      ok: response.ok, status: response.status, body: new Uint8Array(), bytes: 0,
+      tooLarge: false, errorCode: undefined, errorText: "", feedback: undefined,
+      started: false, ended: false, message: response.ok ? "" : `The upstream answered ${response.status}.`,
+    }
+  }
+  const reader = response.body.getReader()
+  const scanner = new StreamLimits()
+  const chunks = []
+  let bytes = 0
+  let tooLarge = false
+  let done = false
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      done = chunk.done
+      if (done) break
+      scanner.push(chunk.value)
+      if (bytes + chunk.value.byteLength > maxBytes) {
+        tooLarge = true
+        break
+      }
+      chunks.push(chunk.value)
+      bytes += chunk.value.byteLength
+    }
+    if (!done) await reader.cancel().catch(() => {})
+    if (!tooLarge) scanner.push(undefined, true)
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  const body = new Uint8Array(bytes)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  const failed = tooLarge || !response.ok || scanner.errorText !== "" ||
+    scanner.feedback !== undefined || scanner.ended !== true
+  const message = scanner.errorText ||
+    (response.ok ? "" : `The upstream answered ${response.status}.`) ||
+    (tooLarge ? `The upstream reply exceeded ${maxBytes} bytes.`
+      : failed ? "The upstream stream ended before the reply completed." : "")
+  return {
+    ok: !failed,
+    status: response.status,
+    body,
+    bytes,
+    tooLarge,
+    errorCode: scanner.errorCode,
+    errorText: scanner.errorText,
+    feedback: scanner.feedback,
+    started: scanner.started,
+    ended: scanner.ended,
+    message,
+  }
 }

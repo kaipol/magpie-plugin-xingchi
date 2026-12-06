@@ -82,10 +82,28 @@ export function countResponsesModelTurns(input) {
   return Array.isArray(input) ? input.filter(modelOutput).length : 0
 }
 
-export function packResponsesHistory(input, maxTurns, maxModelTurns) {
+// A user-role message that only carries tool results is a tool continuation,
+// not something the user typed. Claude's tool_result messages have role user.
+export function isPersonalUserInput(item) {
+  if (item?.role !== "user") return false
+  const content = item.content
+  if (!Array.isArray(content) || content.length === 0) return true
+  return content.some(part => part?.type !== "tool_result" && part?.type !== "tool_use")
+}
+
+export function countUserInputs(input, { includeToolResults = true } = {}) {
+  if (!Array.isArray(input)) return 0
+  return input.filter(item => item?.role === "user" &&
+    (includeToolResults || isPersonalUserInput(item))).length
+}
+
+export function packResponsesHistory(input, maxTurns, maxModelTurns, {
+  aggressive = false, userInputOnly = false,
+} = {}) {
   const userLimit = isTurnLimit(maxTurns)
   const modelLimit = Number.isSafeInteger(maxModelTurns) && maxModelTurns >= 0
   if (!Array.isArray(input) || !userLimit && !modelLimit) return input
+  const isUser = item => item?.role === "user" && (!userInputOnly || isPersonalUserInput(item))
 
   // 混合策略：模型动作上限 >= 96 时，旧历史按文档的 90/6 窗口冻结成稳定块，
   // 动态上限仍由 turn-limits 学习；低上限继续用单归档，避免块数耗尽用户轮次。
@@ -97,9 +115,11 @@ export function packResponsesHistory(input, maxTurns, maxModelTurns) {
         blockActions: 90,
         keepActions: Math.min(90, Math.max(6, maxModelTurns - 90)),
         protect,
+        // 上游已经拒绝过一次轮数时收紧窗口，留更少的原生动作。
+        aggressive,
       })
       if (frozen !== input) {
-        const users = frozen.filter(item => item?.role === "user").length
+        const users = frozen.filter(isUser).length
         const nativeActions = countModelActions(frozen, { protect })
         if ((!userLimit || users <= maxTurns) && nativeActions <= maxModelTurns) return frozen
       }
@@ -115,9 +135,9 @@ export function packResponsesHistory(input, maxTurns, maxModelTurns) {
   const ids = new Map()
   for (let index = 0; index < input.length; index++) {
     const item = input[index]
-    if (item?.role === "user") users.push(index)
+    if (isUser(item)) users.push(index)
     if (modelOutput(item)) models.push(index)
-    if (item?.role === "user" || item?.type === "reasoning") activeBundle = item.type === "reasoning" ? index : undefined
+    if (isUser(item) || item?.type === "reasoning") activeBundle = item.type === "reasoning" ? index : undefined
     if (typeof item?.type === "string" && item.type.endsWith("_call")) activeBundle ??= index
     bundleStarts[index] = activeBundle ?? index
     if (item?.type?.endsWith("_output")) activeBundle = undefined

@@ -365,7 +365,7 @@ test("新站普通响应分别学习轮数，重新加载后读取各自的持�
   })
 })
 
-test("新站 SSE 开头的模型回复上限分别学习并只重试一次", async () => {
+test("新站 SSE 模型上限：ChatflowsAI 不按模型轮数重试，OmniAI 继续学习", async () => {
   const counts = { chatflowsai: [], omniai: [] }
   const limits = { chatflowsai: 20, omniai: 10 }
   const input = [{ role: "user", content: "Continue this task" }]
@@ -391,10 +391,18 @@ test("新站 SSE 开头的模型回复上限分别学习并只重试一次", asy
     for (const site of newSites) {
       const plugin = await pluginFor(site, {})
       const client = await plugin.auth.loader(async () => account(site))
-      expect(await (await send(client, input)).text()).toContain("response.completed")
-      expect(counts[site.id].length).toBe(2)
-      expect(counts[site.id][0]).toBe(30)
-      expect(counts[site.id][1]).toBeLessThanOrEqual(limits[site.id] - 5)
+      const response = await send(client, input)
+      if (site.id === "chatflowsai") {
+        // 只计用户亲自输入：30 个工具调用不算轮数，不学习也不重试。
+        expect(response.status).toBe(502)
+        expect(await response.text()).toContain("model turn limit")
+        expect(counts[site.id]).toEqual([30])
+      } else {
+        expect(await response.text()).toContain("response.completed")
+        expect(counts[site.id].length).toBe(2)
+        expect(counts[site.id][0]).toBe(30)
+        expect(counts[site.id][1]).toBeLessThanOrEqual(limits[site.id] - 5)
+      }
     }
   })
 })

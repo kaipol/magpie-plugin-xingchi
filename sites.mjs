@@ -18,6 +18,18 @@ export const SITES = Object.freeze({
       statusPath: "/api/checkin/status",
       claimPath: "/api/checkin",
     }),
+    // 该站的回复流偶尔在 200 之后中断。先读完整段再交给 magpie，
+    // 失败时保持零输出，路由组才能切到下一个供应商。
+    bufferStreams: true,
+    // 只计用户亲自输入：工具续发永远不计。每会话滚动 1 小时最多 100 次，
+    // 超过后本地拒绝并提示换窗口 / /new / /clear。
+    turnLimit: Object.freeze({
+      unit: "user",
+      max: 100,
+      windowMs: 60 * 60 * 1000,
+      includeToolResults: false,
+      modelActions: false,
+    }),
   }),
   omniai: Object.freeze({
     id: "omniai",
@@ -57,6 +69,8 @@ export const SITES = Object.freeze({
     }),
     // 有签到，但不启用轮次学习与历史封装。
     conversationLimits: false,
+    // magpie 的每日签到开关默认不含新供应商；这里在额度刷新时顺带补签。
+    autoCheckin: true,
   }),
 })
 

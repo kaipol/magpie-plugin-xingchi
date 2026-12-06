@@ -1,0 +1,83 @@
+import { expect, test } from "bun:test"
+import { ChatflowsAIPlugin } from "../index.mjs"
+import { SITES } from "../sites.mjs"
+
+const site = SITES.chatflowsai
+
+const event = (payload) => `event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`
+const request = (key) => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    model: "gpt-6.1-sol",
+    input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }],
+    stream: true,
+  }),
+})
+
+async function withFetch(fetcher, run) {
+  const original = globalThis.fetch
+  globalThis.fetch = fetcher
+  try { await run() } finally { globalThis.fetch = original }
+}
+
+test("ChatflowsAI 的 200 流在完成前中断时零输出返回可切换错误", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial answer" }),
+    event({
+      type: "response.failed",
+      response: { status: "failed", error: { message: "upstream response was interrupted" } },
+    }),
+  ].join("")
+  await withFetch(async (url, init) => {
+    expect(String(url)).toBe(`${site.baseUrl}/responses`)
+    expect(JSON.parse(init.body).stream).toBe(true)
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-fail" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    // 关键：失败发生在插件内部，响应体还没有流向 magpie。
+    expect(response.status).toBe(502)
+    expect(response.headers.get("content-type")).toContain("application/json")
+    const payload = await response.json()
+    expect(payload.error.code).toBe("upstream_stream_failed")
+    expect(payload.error.message).toContain("interrupted")
+  })
+})
+
+test("ChatflowsAI 完整流会先读完再原样放行", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" }),
+    event({ type: "response.completed", response: { status: "completed", output: [] } }),
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-ok" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).toContain("hello")
+    expect(text).toContain("response.completed")
+  })
+})
+
+test("bufferChatflowsStream=false 时保留原来的边读边转发", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial" }),
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({}, { bufferChatflowsStream: false })
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-off" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("partial")
+  })
+})

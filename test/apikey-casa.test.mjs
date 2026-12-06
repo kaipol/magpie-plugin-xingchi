@@ -94,6 +94,55 @@ test("Apikey Casa 用量卡片显示额度、今日消费和签到", async () =>
   })
 })
 
+test("Apikey Casa 额度刷新时自动补签一次", async () => {
+  const calls = []
+  const autoAuth = { type: "api", key: "auto-checkin-key", panelToken: "auto-checkin-jwt", metadata: { site: "apikey-casa" } }
+  await withFetch(async (url, init) => {
+    const target = new URL(String(url))
+    const method = init?.method ?? "GET"
+    if (target.pathname === "/v1/usage") {
+      return Response.json({ balance: 10, unit: "USD", usage: { today: {} }, daily_usage: [] })
+    }
+    if (target.pathname === "/api/v1/user/profile") return json({ balance: 10 })
+    if (target.pathname === "/api/v1/usage/dashboard/stats") return json({})
+    if (target.pathname === "/api/v1/redeem/checkin") {
+      calls.push(method)
+      return json({ reward: 10, checked_in: method === "POST" })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await ApikeyCasaPlugin({})
+    await plugin.auth.usage(async () => autoAuth)
+    // 自动签到是后台任务，等它跑完再断言。
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(calls.filter(method => method === "POST")).toHaveLength(1)
+    expect(calls).toContain("GET")
+  })
+})
+
+test("Apikey Casa 网关额度超时时仍用面板数据返回", async () => {
+  const timeoutAuth = { type: "api", key: "timeout-key", panelToken: "timeout-jwt", metadata: { site: "apikey-casa" } }
+  await withFetch(async (url) => {
+    const target = new URL(String(url))
+    if (target.pathname === "/v1/usage") {
+      throw new DOMException("The operation timed out.", "TimeoutError")
+    }
+    if (target.pathname === "/api/v1/usage/dashboard/stats") {
+      return json({ total_actual_cost: 12, today_actual_cost: 2, today_requests: 3, today_tokens: 100 })
+    }
+    if (target.pathname === "/api/v1/user/profile") return json({ balance: 88 })
+    if (target.pathname === "/api/v1/redeem/checkin") return json({ reward: 10, checked_in: true })
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await ApikeyCasaPlugin({})
+    const usage = await plugin.auth.usage(async () => timeoutAuth)
+    expect(usage.error).toBeUndefined()
+    expect(usage.balance).toBe("88.00 USD")
+    expect(usage.windows.some(item => item.name === "额度")).toBe(true)
+    expect(usage.windows.some(item => item.name === "今日消费")).toBe(true)
+  })
+})
+
 test("Apikey Casa 不学习轮次也不压缩历史", async () => {
   await withDirectory(async directory => {
     const sent = []

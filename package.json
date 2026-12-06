@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-xingchi",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "magpie provider plugin: 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa 编程网关，支持登录、额度与每日签到",
   "type": "module",
   "main": "./index.mjs",
@@ -44,13 +44,14 @@
     "icon": "https://raw.githubusercontent.com/kaipol/magpie-plugin-xingchi/main/icon.svg",
     "name": "Xingchi / ChatflowsAI / OmniAI / Apifuli / Apikey Casa",
     "summary": {
-      "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli and Apikey Casa coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in and adaptive conversation limits where the gateway needs them.",
-      "zh": "星驰、ChatflowsAI、OmniAI、Apifuli 与 Apikey Casa 编程网关：浏览器登录、多账号、额度窗口、每日签到，并按网关需要适配对话限制。"
+      "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli and Apikey Casa coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in, failover-friendly ChatflowsAI streaming and a 100-user-input hourly window.",
+      "zh": "星驰、ChatflowsAI、OmniAI、Apifuli 与 Apikey Casa 编程网关：浏览器登录、多账号、额度窗口、每日签到、ChatflowsAI 可切换的整段流，以及每会话 1 小时 100 次用户输入限制。"
     },
     "maxConcurrency": 4,
     "options": {
       "historyPacking": true,
       "preserveMax": true,
+      "bufferChatflowsStream": true,
       "codexAutoHandoff": false,
       "codexAutoOpen": true
     }
