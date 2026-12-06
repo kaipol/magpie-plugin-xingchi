@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-xingchi",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "magpie provider plugin: 星驰、ChatflowsAI、OmniAI、Apifuli 编程网关，支持浏览器登录、动态对话限制与每日签到",
   "type": "module",
   "main": "./index.mjs",
@@ -9,6 +9,7 @@
     "browser.mjs",
     "sites.mjs",
     "history.mjs",
+    "history-freeze.mjs",
     "turn-limits.mjs",
     "stream-limits.mjs",
     "scripts/codex-handoff.mjs",
