@@ -10,6 +10,7 @@ class StreamLimits {
   limit
   feedback
   errorCode
+  errorText = ""
 
   push(chunk, final = false) {
     this.text += this.decoder.decode(chunk, { stream: !final })
@@ -28,6 +29,9 @@ class StreamLimits {
       if (type === "response.failed" || type === "error") {
         const error = payload?.response?.error ?? payload?.error ?? payload
         if (typeof error?.code === "string") this.errorCode = error.code
+        const message = typeof error?.message === "string" ? error.message
+          : typeof error === "string" ? error : ""
+        if (message) this.errorText = message.slice(0, 500)
         const feedback = parseTurnFeedback(payload)
         if (feedback !== undefined) {
           this.feedback = feedback
@@ -101,6 +105,7 @@ export async function inspectStreamTurnLimit(response, onLimit, { peek = true, s
   const limit = peek && !scanner.started ? scanner.limit : undefined
   const feedback = peek && !scanner.started ? scanner.feedback : undefined
   const errorCode = peek && !scanner.started ? scanner.errorCode : undefined
+  const errorText = peek && !scanner.started ? scanner.errorText : ""
   if (feedback !== undefined) observed = JSON.stringify(feedback) // The caller records this before deciding whether to retry.
   else await remember()
   let index = 0
@@ -145,5 +150,5 @@ export async function inspectStreamTurnLimit(response, onLimit, { peek = true, s
   })
   const wrapped = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   for (const name of ["url", "redirected", "type"]) Object.defineProperty(wrapped, name, { value: response[name] })
-  return { response: wrapped, limit, feedback, errorCode }
+  return { response: wrapped, limit, feedback, errorCode, errorText }
 }

@@ -292,7 +292,7 @@ Claude 模型走 Anthropic Messages。星驰只放行系统提示里带 Claude C
 真 Claude Code 自带这句，原样不动。这相当于以 Claude Code 身份调用，可能违反星驰的使用规则。
 插件保留调用方的 UA，不对 Claude 使用 UA 预设或重试，也不发通用 Responses 工具探测。
 Claude Opus 4.8、5、5.5 声明 `low / medium / high / xhigh / max` 思考档位，
-Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
+Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
 
 ### 2. Responses 协议
 
@@ -616,6 +616,16 @@ dedicated`），账号没有那笔余额时列出来也是 503，所以名字后
 
 模型清单里的等级就是 magpie 发给厂商的 `reasoning.effort`：low / medium / high /
 xhigh / max（magpie 还会自己加一个 ultra，它发出去时按 max 处理）。
+
+**max 档位由 `preserveMax` 控制，默认开启：**
+
+| 选项 | 行为 |
+| --- | --- |
+| `preserveMax: true`（默认） | GPT 的 `max` 原样发送，`ultra` 归一为 `max`；只有上游明确返回“不支持/无效的 effort 或 max”时，插件才把这次请求改成 `xhigh` 重试一次 |
+| `preserveMax: false` | 恢复旧行为：GPT 的 `max`/`ultra` 一律发送 `xhigh` |
+
+上游如果只是静默忽略 `max`，不会触发降级重试；需要看实际服务记录或 `tier_served`。
+Claude 的 `max` 始终保留，不受该开关影响。
 
 **思考一定会跑，但「思考过程」不一定显示得出来。** 实测（同一个问题、同一个
 模型、`effort=high`、连发 6 次）：

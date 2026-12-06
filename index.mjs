@@ -727,7 +727,9 @@ function itemText(item) {
 }
 
 // 把 Responses 请求体改写成网关能接受的形式。
-function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxModelTurns } = {}) {
+function normalizeResponsesBody(text, {
+  historyPacking = true, maxTurns, maxModelTurns, preserveMax = false, forceXhigh = false,
+} = {}) {
   let body
   try {
     body = JSON.parse(text)
@@ -743,12 +745,15 @@ function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxMode
   if ("previous_response_id" in body) delete body.previous_response_id
   body.store = false
 
-  // GPT 推理档位：上游把 max 静默忽略，所以 max/ultra 落到 xhigh。
-  // Claude 支持自己的 effort，不套用 GPT 的降级和摘要规则。
+  // GPT 推理档位：默认保留 max（ultra 归一成 max）；只有显式关闭 preserveMax
+  // 或上游明确拒绝 max 后，才落到 xhigh。Claude 支持自己的 effort，不套用这条规则。
   if (!isClaudeModel(body.model) && body.reasoning && typeof body.reasoning === "object") {
     const effort = String(body.reasoning.effort ?? "").toLowerCase()
     let next = body.reasoning
-    if (effort === "max" || effort === "ultra") next = { ...next, effort: "xhigh" }
+    if (effort === "max" || effort === "ultra") {
+      const target = forceXhigh || !preserveMax ? "xhigh" : "max"
+      if (effort !== target) next = { ...next, effort: target }
+    }
     // 明确要一次摘要（上游愿意转发时一定转发）
     if (next.summary === undefined) next = { ...next, summary: "auto" }
     body.reasoning = next
@@ -780,6 +785,15 @@ function normalizeResponsesBody(text, { historyPacking = true, maxTurns, maxMode
 
   if (historyPacking) body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns)
   return JSON.stringify(body)
+}
+
+// 上游明确拒绝 max 档位时（而不是静默忽略），才把这次请求降级到 xhigh。
+function rejectsMaxEffort(message) {
+  const text = String(message ?? "")
+  if (!text) return false
+  return /reasoning|effort|thinking|reason/i.test(text) &&
+    /max|maximum|最高/i.test(text) &&
+    /unsupported|not supported|invalid|unknown|unrecognized|unexpected|不支持|无效|未知/i.test(text)
 }
 
 function modelEntry(spec, id, toolCall = true) {
@@ -1175,6 +1189,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   // Apifuli 只适配签到与常规供应商能力，不做轮次学习与历史封装。
   const conversationLimits = site.conversationLimits !== false
   const historyPacking = conversationLimits && options?.historyPacking !== false
+  // 默认保留 GPT 的 max；只有显式关闭或上游明确拒绝时才降级 xhigh。
+  const preserveMax = options?.preserveMax !== false
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
   const groupRoutes = new Map()
@@ -1688,14 +1704,15 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             let modelScope
             let encode
             let canPack = false
+            let maxRequested = false
             const packingOptions = async () => {
               const [maxTurns, maxModelTurns] = await Promise.all([turnLimits.get(scope), turnLimits.get(modelScope)])
-              return { historyPacking, maxTurns, maxModelTurns }
+              return { historyPacking, maxTurns, maxModelTurns, preserveMax }
             }
             if (body != null && !multipart) {
               const sourceBody = body
               const text = typeof sourceBody === "string" ? sourceBody : new TextDecoder().decode(sourceBody)
-              let normalized = normalizeResponsesBody(text, { historyPacking: false })
+              let normalized = normalizeResponsesBody(text, { historyPacking: false, preserveMax })
 
               const marked = modelInBody(text)
               if (marked) normalized = stripModelMark(normalized, marked.raw)
@@ -1726,6 +1743,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               try {
                 const parsed = JSON.parse(originalText)
                 claudeRequest = isClaudeModel(parsed?.model)
+                const requestedEffort = String(parsed?.reasoning?.effort ?? "").toLowerCase()
+                maxRequested = preserveMax && !claudeRequest &&
+                  (requestedEffort === "max" || requestedEffort === "ultra")
                 if (parsed && typeof parsed === "object" && "input" in parsed) {
                   canPack = Array.isArray(parsed.input) && (parsed.input.filter(item => item?.role === "user").length > 1 ||
                     countResponsesModelTurns(parsed.input) > 0)
@@ -1747,6 +1767,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
             let uaRetried = false
             let turnRetried = false
+            let maxRetried = false
             for (;;) {
               const sentHistory = scope ? JSON.parse(serialized).input : undefined
               const sentModels = countResponsesModelTurns(sentHistory)
@@ -1762,12 +1783,16 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const fetched = await fetch(input, { ...init, headers, body, redirect })
               const canFallbackUa = !claudeRequest && fetched.status === 403 && replayable && !uaRetried &&
                 headers.get("user-agent") !== DEFAULT_UA
-              const inspected = scope || canFallbackUa ? await inspectStreamTurnLimit(fetched,
-                (_limit, feedback) => rememberFeedback(feedback), { peek: (historyPacking && !turnRetried && canPack) || canFallbackUa })
+              const peekForMax = maxRequested && !maxRetried
+              const inspected = scope || canFallbackUa || peekForMax ? await inspectStreamTurnLimit(fetched,
+                (_limit, feedback) => rememberFeedback(feedback), {
+                  peek: (historyPacking && !turnRetried && canPack) || canFallbackUa || peekForMax,
+                })
                 : { response: fetched }
               const res = inspected.response
               let feedback = inspected.feedback
               let clientNotAllowed = inspected.errorCode === "client_not_allowed"
+              let errorText = String(inspected.errorText ?? "")
               let outputStarted = false
               if (replayable && feedback === undefined &&
                   !res.headers.get("content-type")?.includes("text/event-stream") &&
@@ -1778,12 +1803,22 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 let error
                 try { error = JSON.parse(peek) } catch {}
                 if (!res.ok || error?.status !== "completed") feedback = parseTurnFeedback(error)
+                errorText ||= String(error?.error?.message ?? error?.message ?? peek ?? "").slice(0, 500)
                 const output = error?.response?.output ?? error?.output
                 outputStarted = Array.isArray(output) && output.length > 0
               }
               if (canFallbackUa && clientNotAllowed && !outputStarted) {
                 uaRetried = true
                 headers.set("user-agent", DEFAULT_UA)
+                if (res.body) await res.body.cancel().catch(() => {})
+                continue
+              }
+              // 上游明确说不支持 max：同一次请求降级 xhigh 再试一次。
+              if (maxRequested && !maxRetried && !claudeRequest && !outputStarted && rejectsMaxEffort(errorText)) {
+                maxRetried = true
+                const limits = await packingOptions()
+                serialized = normalizeResponsesBody(originalText, { ...limits, forceXhigh: true })
+                body = encode(serialized)
                 if (res.body) await res.body.cancel().catch(() => {})
                 continue
               }
