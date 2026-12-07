@@ -1570,6 +1570,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           }
           if (!Number.isFinite(requests) || requests === 0) requests = panelStats?.todayRequests
           if (!Number.isFinite(tokens) || tokens === 0) tokens = panelStats?.todayTokens
+          // ChatflowsAI 的面板读数是账号级 actual cost，比可能停用的网关读数可靠。
+          if (site.panelUsageAuthoritative && panelStats) {
+            if (Number.isFinite(panelStats.totalCost)) spent = panelStats.totalCost
+            if (Number.isFinite(panelStats.todayCost)) todayCost = panelStats.todayCost
+            if (Number.isFinite(panelStats.todayRequests)) requests = panelStats.todayRequests
+            if (Number.isFinite(panelStats.todayTokens)) tokens = panelStats.todayTokens
+          }
 
           // 1) 额度：已用 / 总量 + 进度条
           //
@@ -1587,24 +1594,16 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               unit,
               display: `${used.toFixed(2)} / ${limit.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
             })
-          } else if (Number.isFinite(spent) && Number.isFinite(balance) && spent + balance > 0) {
-            const granted = balance + spent
-            const pct = (spent / granted) * 100
+          } else if (Number.isFinite(spent) && spent > 0) {
+            // 钱包制没有真实额度上限；430 / 1700 只是「余额 + 累计消费」。
+            // 不造一个假配额，只报累计消费，余额由顶层 balance 显示。
             windows.push({
-              name: "额度",
-              used: pct,
-              amount: spent,
-              limit: granted,
-              unit,
-              display: `${spent.toFixed(2)} / ${granted.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
+              name: "累计消费",
+              display: `${spent.toFixed(2)} ${unit}`,
+              aside: true,
             })
           } else if (Number.isFinite(balance)) {
-            windows.push({
-              name: "余额",
-              amount: balance,
-              unit,
-              display: `${balance.toFixed(2)} ${unit}`,
-            })
+            windows.push({ name: "余额", display: `${balance.toFixed(2)} ${unit}`, aside: true })
           }
 
           // 3) 今日消费
@@ -1983,6 +1982,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             let uaRetried = false
             let turnRetried = false
             let maxRetried = false
+            let streamRetried = false
             for (;;) {
               const sentHistory = scope ? JSON.parse(serialized).input : undefined
               const sentModels = countResponsesModelTurns(sentHistory)
@@ -2041,6 +2041,16 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 errorText ||= String(error?.error?.message ?? error?.message ?? peek ?? "").slice(0, 500)
                 const output = error?.response?.output ?? error?.output
                 outputStarted = Array.isArray(output) && output.length > 0
+              }
+              // 缓冲流在零输出时中断：先在同一个账号上重试一次，别让 magpie
+              // 把这次瞬时中断记成 502 并让账号休息。缓冲区里没有发出的内容，
+              // 重试不会产生重复文本或重复工具调用。
+              const transientStream = buffered && !buffered.ok && fetched.ok && !buffered.tooLarge &&
+                (buffered.ended === false ||
+                  /interrupted|ECONNRESET|connection (?:lost|reset)|stream failed|socket/i.test(buffered.errorText))
+              if (transientStream && !streamRetried) {
+                streamRetried = true
+                continue
               }
               if (canFallbackUa && clientNotAllowed && !outputStarted) {
                 uaRetried = true

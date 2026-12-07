@@ -111,16 +111,27 @@ export function packResponsesHistory(input, maxTurns, maxModelTurns, {
     const protect = item => item?.role === "user" && unpackArchive(item) !== null
     const actions = countModelActions(input, { protect })
     if (actions > maxModelTurns) {
-      const frozen = freezeHistory(input, {
+      const options = {
         blockActions: 90,
         keepActions: Math.min(90, Math.max(6, maxModelTurns - 90)),
         protect,
         // 上游已经拒绝过一次轮数时收紧窗口，留更少的原生动作。
         aggressive,
-      })
+        // 新版冻结会放一条受限索引（用户锚点 + 工具调用状态）在原生尾部前。
+        anchor: true,
+      }
+      let frozen = freezeHistory(input, options)
       if (frozen !== input) {
-        const users = frozen.filter(isUser).length
-        const nativeActions = countModelActions(frozen, { protect })
+        let users = frozen.filter(isUser).length
+        let nativeActions = countModelActions(frozen, { protect })
+        if (userLimit && users > maxTurns) {
+          const withoutAnchor = freezeHistory(input, { ...options, anchor: false })
+          if (withoutAnchor !== input) {
+            frozen = withoutAnchor
+            users = frozen.filter(isUser).length
+            nativeActions = countModelActions(frozen, { protect })
+          }
+        }
         if ((!userLimit || users <= maxTurns) && nativeActions <= maxModelTurns) return frozen
       }
     }

@@ -215,7 +215,9 @@ function makeBlock(items, blockNumber = 1) {
   const records = items.map((item) => archiveValue(transcriptRecord(item), attachments))
   const content = [{
     type: "input_text",
-    text: `${INTRO}block=${blockNumber}\n${records.map((record) => `${stableJson(record)}\n`).join("")}${END}`,
+    text: `${INTRO}block=${blockNumber}\n${records
+      .map((record, index) => `${stableJson({ block: blockNumber, seq: index + 1, record })}\n`)
+      .join("")}${END}`,
   }]
   for (let index = 0; index < attachments.length; index++) {
     content.push({ type: "input_text", text: `Archived attachment ${index + 1}:` }, attachments[index])
@@ -227,6 +229,96 @@ function blockTextBytes(items, blockNumber = 1) {
   const block = makeBlock(items, blockNumber)
   return block.content.reduce((bytes, part) =>
     bytes + (part?.type === "input_text" && typeof part.text === "string" ? utf8Bytes(part.text) : 0), 0)
+}
+
+function isFrozenAnchor(item) {
+  if (item?.role !== "user") return false
+  return textOf(item).startsWith("[HISTORY_FREEZE_INDEX]")
+}
+
+function userText(item) {
+  if (typeof item?.content === "string") return item.content
+  if (!Array.isArray(item?.content)) return ""
+  return item.content
+    .filter((part) => ["input_text", "output_text", "text"].includes(part?.type))
+    .map((part) => typeof part.text === "string" ? part.text : "")
+    .join("")
+}
+
+function clipText(value, limit = 1200) {
+  if (value.length <= limit) return value
+  const half = Math.floor((limit - 32) / 2)
+  return `${value.slice(0, half)}\n[… middle omitted …]\n${value.slice(-half)}`
+}
+
+function clipUtf8(value, maxBytes) {
+  let result = ""
+  for (const character of value) {
+    if (utf8Bytes(result + character) > maxBytes) break
+    result += character
+  }
+  return result
+}
+
+function boundedLines(lines, cap) {
+  if (!lines.length) return ["(none)"]
+  const omission = "[... older rows omitted; see frozen blocks ...]"
+  const kept = []
+  let used = 0
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]
+    const bytes = utf8Bytes(line) + (kept.length ? 1 : 0)
+    if (used + bytes > cap) continue
+    kept.unshift(line)
+    used += bytes
+  }
+  if (kept.length < lines.length && used + utf8Bytes(omission) + 1 <= cap) kept.push(omission)
+  return kept.length ? kept : [clipUtf8(omission, cap)]
+}
+
+// A small index before the native tail: user anchors and completed/absent
+// tool calls, each pointing at block#N:seq#M. The frozen blocks remain the
+// source of truth; the index is bounded and omits older rows first.
+function renderAnchor(batches, maxBytes) {
+  if (!maxBytes) return null
+  const userLines = []
+  const callLines = []
+  for (const batch of batches) {
+    const items = batch.items
+    const outputs = new Map()
+    for (const item of items) {
+      if (typeof item?.type === "string" && item.type.endsWith("_output") && item.call_id) {
+        outputs.set(item.call_id, item)
+      }
+    }
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]
+      const seq = index + 1
+      if (item?.role === "user" && (!item.type || item.type === "message") && !isFrozenAnchor(item)) {
+        const text = clipText(userText(item))
+        if (text) userLines.push(`block#${batch.block}:seq#${seq} user: ${text}`)
+      }
+      if (typeof item?.type === "string" && item.type.endsWith("_call")) {
+        const output = outputs.get(item.call_id ?? item.id)
+        const args = typeof item.arguments === "string" ? item.arguments : stableJson(item.arguments ?? {})
+        callLines.push(`block#${batch.block}:seq#${seq} call_id=${item.call_id ?? item.id ?? "unknown"} ` +
+          `tool=${item.name ?? item.type} args=${clipUtf8(args, 80)} ` +
+          `state=${output ? "output_observed" : "no_output_observed"} ` +
+          `output_bytes=${output ? utf8Bytes(stableJson(output.output ?? output.content)) : 0}`)
+      }
+    }
+  }
+  const header = "[HISTORY_FREEZE_INDEX]\n" +
+    "Frozen blocks index (best-effort; the frozen blocks are authoritative).\nUser anchors:\n"
+  const divider = "\nCall observations:\n"
+  const dataCap = maxBytes - utf8Bytes(header) - utf8Bytes(divider)
+  if (dataCap <= 0) return null
+  const userCap = Math.floor(dataCap * 0.6)
+  const users = boundedLines(userLines, userCap)
+  const calls = boundedLines(callLines, dataCap - userCap)
+  const text = `${header}${users.join("\n")}${divider}${calls.join("\n")}`
+  if (utf8Bytes(text) > maxBytes) return null
+  return { role: "user", type: "message", content: [{ type: "input_text", text }] }
 }
 
 function splitClosedSegments(items, protect) {
@@ -293,13 +385,16 @@ export function freezeHistory(input, {
   maxBlockTextBytes = Infinity,
   aggressive = false,
   blockNumberStart,
+  anchor = false,
+  anchorMaxBytes = 12 * 1024,
 } = {}) {
   if (!Array.isArray(input)) return input
   const budget = effectiveBudget(blockActions, keepActions, aggressive)
   const total = countModelActions(input, { protect })
   if (total < budget.blockActions + budget.keepActions) return input
+  const source = anchor ? input.filter((item) => !isFrozenAnchor(item)) : input
 
-  const { segments, tail } = splitClosedSegments(input, protect)
+  const { segments, tail } = splitClosedSegments(source, protect)
   const windows = []
   let bucket = []
   let actions = 0
@@ -332,10 +427,11 @@ export function freezeHistory(input, {
   let remaining = windows.reduce((sum, window) =>
     sum + window.actions, countModelActions(tail, { protect }))
   const output = []
+  const batches = []
   let changed = false
   let blockNumber = Number.isSafeInteger(blockNumberStart)
     ? blockNumberStart
-    : input.filter(isFrozenBlock).length + 1
+    : source.filter(isFrozenBlock).length + 1
   for (const window of windows) {
     remaining -= window.actions
     if (window.barrier || window.actions < budget.blockActions || remaining < budget.keepActions) {
@@ -346,7 +442,9 @@ export function freezeHistory(input, {
     for (const segment of window.segments) {
       if (segment.barrier) {
         if (items.length) {
-          output.push(makeBlock(items, blockNumber++))
+          const block = blockNumber++
+          output.push(makeBlock(items, block))
+          batches.push({ block, items: [...items] })
           items.length = 0
           changed = true
         }
@@ -356,11 +454,15 @@ export function freezeHistory(input, {
       }
     }
     if (items.length) {
-      output.push(makeBlock(items, blockNumber++))
+      const block = blockNumber++
+      output.push(makeBlock(items, block))
+      batches.push({ block, items: [...items] })
       changed = true
     }
   }
   if (!changed) return input
+  const anchorMessage = anchor && batches.length ? renderAnchor(batches, anchorMaxBytes) : null
+  if (anchorMessage) output.push(anchorMessage)
   output.push(...tail)
   return output
 }

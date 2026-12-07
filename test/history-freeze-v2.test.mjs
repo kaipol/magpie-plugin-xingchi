@@ -17,7 +17,7 @@ const tools = (count, callType = "function_call", outputType = "function_call_ou
 const blocks = (input) => input.filter(isFrozenBlock)
 const recordsOf = (block) => block.content[0].text.split("\n")
   .filter((line) => line.startsWith("{"))
-  .map((line) => JSON.parse(line))
+  .map((line) => JSON.parse(line).record)
 
 test("冻结块带稳定编号，追加后旧块编号不变", () => {
   const first = freezeHistory(tools(200), { blockActions: 90, keepActions: 6 })
@@ -92,6 +92,19 @@ test("measureHistory 与 prepareFreeze 报告预算", () => {
   expect(prepared.changed).toBe(true)
   expect(prepared.ok).toBe(false)
   expect(prepared.violations.some((line) => line.startsWith("model_actions="))).toBe(true)
+})
+
+test("冻结块附带受限索引，指向 block#N:seq#M", () => {
+  const frozen = freezeHistory(tools(120), {
+    blockActions: 90, keepActions: 6, anchor: true,
+  })
+  const anchor = frozen.find((item) =>
+    item?.role === "user" && item.content?.[0]?.text?.startsWith("[HISTORY_FREEZE_INDEX]"))
+  expect(anchor).toBeTruthy()
+  const text = anchor.content[0].text
+  expect(text).toContain("block#1:seq#")
+  expect(text).toContain("Call observations")
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(12 * 1024)
 })
 
 test("aggressive 选项使用更小的冻结窗口", () => {

@@ -735,7 +735,7 @@ test("resolveGroupId 取第一个可用分组", async () => {
 })
 
 
-test("usage 钩子认新版 /v1/usage：顶层余额 + 余额窗口 + 今日消费", async () => {
+test("usage 钩子认新版 /v1/usage：顶层余额 + 累计消费 + 今日消费", async () => {
   const original = globalThis.fetch
   try {
     globalThis.fetch = async (url) => {
@@ -779,14 +779,10 @@ test("usage 钩子认新版 /v1/usage：顶层余额 + 余额窗口 + 今日消�
     expect(usage.plan).toBe("钱包余额")
     // 顶层余额：magpie 记进 balance-history.json，账号卡片据此画走势图
     expect(usage.balance).toBe("297.45 USD")
-    // 额度窗口：已用=累计消费，总量=余额+累计消费，剩余正好是余额
-    const quota = usage.windows.find((w) => w.name === "额度")
-    expect(quota.amount).toBe(42.5)
-    expect(quota.limit).toBe(339.95)
-    expect(quota.unit).toBe("USD")
-    expect(quota.display).toContain("42.50 / 339.95 USD")
-    // 窗口的剩余 = 余额，magpie 画出的曲线就是余额走势
-    expect(quota.limit - quota.amount).toBe(297.45)
+    // 钱包制没有真实额度：不造假配额，累计消费单独显示，余额由顶层 balance 展示
+    expect(usage.windows.some((w) => w.name === "额度")).toBe(false)
+    const spent = usage.windows.find((w) => w.name === "累计消费")
+    expect(spent.display).toBe("42.50 USD")
     const today = usage.windows.find((w) => w.name === "今日消费")
     expect(today.display).toContain("5.10 USD")
     expect(today.display).toContain("98 次请求")

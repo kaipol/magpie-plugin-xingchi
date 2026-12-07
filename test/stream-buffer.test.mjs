@@ -47,6 +47,50 @@ test("ChatflowsAI 的 200 流在完成前中断时零输出返回可切换错误
   })
 })
 
+test("缓冲流瞬时中断先在同一账号重试一次", async () => {
+  let calls = 0
+  const incomplete = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial" }),
+  ].join("")
+  const complete = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" }),
+    event({ type: "response.completed", response: { status: "completed", output: [] } }),
+  ].join("")
+  await withFetch(async () => {
+    calls++
+    return new Response(calls === 1 ? incomplete : complete, {
+      headers: { "content-type": "text/event-stream" },
+    })
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-retry" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("hello")
+    expect(calls).toBe(2)
+  })
+})
+
+test("两次缓冲流都中断才返回 502", async () => {
+  let calls = 0
+  const incomplete = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial" }),
+  ].join("")
+  await withFetch(async () => {
+    calls++
+    return new Response(incomplete, { headers: { "content-type": "text/event-stream" } })
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-retry-fail" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(502)
+    expect(calls).toBe(2)
+  })
+})
+
 test("response.failed 没有 message 也按失败处理", async () => {
   const stream = [
     event({ type: "response.created", response: { status: "in_progress" } }),

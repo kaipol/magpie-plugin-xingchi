@@ -14,7 +14,7 @@ const blocks = (input) => input.filter(isFrozenBlock)
 function recordsOf(block) {
   return block.content[0].text.split("\n")
     .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line))
+    .map((line) => JSON.parse(line).record)
 }
 
 function imagesOf(input) {
@@ -27,7 +27,10 @@ test("高模型动作上限使用冻结块，低上限仍走单归档", () => {
   const frozen = packResponsesHistory(input, undefined, 100)
   expect(blocks(frozen).length).toBe(1)
   expect(countModelActions(frozen)).toBeLessThanOrEqual(100)
-  expect([...recordsOf(blocks(frozen)[0]), ...frozen.filter((item) => !isFrozenBlock(item))]).toEqual(input)
+  const isAnchor = (item) => item?.role === "user" &&
+    item.content?.[0]?.text?.startsWith("[HISTORY_FREEZE_INDEX]")
+  expect([...recordsOf(blocks(frozen)[0]),
+    ...frozen.filter((item) => !isFrozenBlock(item) && !isAnchor(item))]).toEqual(input)
 
   const archive = packResponsesHistory(input, undefined, 50)
   expect(blocks(archive).length).toBe(0)
@@ -59,6 +62,14 @@ test("图片与未决工具在冻结时保留，图片不进入文本记录", ()
   for (const block of blocks(packed)) {
     expect(JSON.stringify(recordsOf(block))).not.toContain("data:image/png")
   }
+})
+
+test("用户轮次不够时冻结索引会让位", () => {
+  const packed = packResponsesHistory(tools(120), 1, 100)
+  expect(blocks(packed).length).toBeGreaterThan(0)
+  expect(packed.filter(item => item?.role === "user" &&
+    item.content?.[0]?.text?.startsWith("[HISTORY_FREEZE_INDEX]")).length).toBe(0)
+  expect(packed.filter(item => item?.role === "user").length).toBeLessThanOrEqual(1)
 })
 
 test("用户轮次无法容纳冻结块时回退单归档", () => {

@@ -21,6 +21,9 @@ export const SITES = Object.freeze({
     // 该站的回复流偶尔在 200 之后中断。先读完整段再交给 magpie，
     // 失败时保持零输出，路由组才能切到下一个供应商。
     bufferStreams: true,
+    // 网关 /v1/usage 可能停用或只有 key 级读数；面板的 dashboard/stats
+    // 是账号级 actual cost，计费卡片优先用它。
+    panelUsageAuthoritative: true,
     // 只计用户亲自输入：工具续发永远不计。每会话滚动 1 小时最多 100 次，
     // 超过后本地拒绝并提示换窗口 / /new / /clear。
     turnLimit: Object.freeze({

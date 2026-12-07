@@ -359,10 +359,14 @@ Claude 的 `tool_result`、GPT 的 `function_call_output` / `custom_tool_call_ou
 保留为原生内容。冻结块只追加、不重写；后续请求保留旧块，只冻结新的闭合历史，以减少缓存前缀
 变化。未决工具、未知类型和独立图片继续留在原生尾部。
 
-与新版 TAAF 冻结设计合并后，冻结还会保证 `item_reference` 的目标和 reasoning 与其后的模型
-动作落在同一段，任意 `*_call` / `*_output` 工具类型都能配对；可选 `maxBlockTextBytes` 文本
-预算会把过大的片段留在原生侧，`prepareFreeze` / `measureHistory` 可在发送前报告动作数、条目数
-和字节数。当前插件仍按学习到的上限决定何时触发，没有采用固定 65% 的保守阈值。
+与新版 TAAF 冻结设计合并后，每条记录带稳定的 `block` / `seq` 编号，冻结块之后还会附加一条
+受限的 `[HISTORY_FREEZE_INDEX]` 索引：列出用户锚点与工具调用状态（是否观察到 output），
+默认最多 12 KiB，旧行先省略。索引指向 `block#N:seq#M`，冻结块本身仍是事实来源；如果用户
+轮次预算放不下这条索引，插件会自动去掉索引再冻结。冻结还会保证 `item_reference` 的目标和
+reasoning 与其后的模型动作落在同一段，任意 `*_call` / `*_output` 工具类型都能配对；可选
+`maxBlockTextBytes` 文本预算会把过大的片段留在原生侧，`prepareFreeze` / `measureHistory`
+可在发送前报告动作数、条目数和字节数。当前插件仍按学习到的上限决定何时触发，没有采用固定
+65% 的保守阈值。
 
 用户轮次限制优先：如果冻结块本身会超出用户轮次预算，整段回退到单归档格式；模型动作上限低于
 96 时也继续用单归档。因此低上限通道不受 90/6 窗口限制，高上限通道则获得更稳定的旧块结构。
@@ -688,12 +692,12 @@ Claude 的 `max` 始终保留，不受该开关影响。
 只返回余额，`usage.today` / `usage.total` 全为 0，真实消耗只在面板的
 `/api/v1/usage/dashboard/stats` 里。插件在网关字段为 0 或缺失时并行读取该面板统计
 （旧版本回退 `/api/v1/usage/stats?period=today`），用 `today_actual_cost`、
-`total_actual_cost`、`today_requests`、`today_tokens` 补上「额度」和「今日消费」。
+`total_actual_cost`、`today_requests`、`today_tokens` 补上「累计消费」和「今日消费」。
 这需要面板令牌，即浏览器登录或网页令牌方式；只有 API key 的账号没有这份面板数据。
 
 **额度查询超时。** 网关 `/v1/usage` 最多等 9 秒，面板统计、面板余额和签到状态并行读取。
 网关超时、断连或返回非 2xx 时，插件改用面板的 `dashboard/stats` 与 `/user/profile` 余额，
-仍然显示「额度」「今日消费」和「余额」，不再让整张卡片报 `The operation timed out`。
+仍然显示「累计消费」「今日消费」和「余额」，不再让整张卡片报 `The operation timed out`。
 只有网关和面板都拿不到数据时才返回错误。
 
 **ChatflowsAI 整段缓冲与路由组切换。** Magpie 的路由组只在“还没有任何回复内容发给 agent”
@@ -704,17 +708,11 @@ Claude 的 `max` 始终保留，不受该开关影响。
 `bufferChatflowsStream` 设为 `false` 恢复流式。此行为只作用于 `/responses` 流，
 Chat Completions 的 `[DONE]` 流和普通 JSON 响应不受影响。
 
-**关于走势图。** magpie 的规则是：一张卡片**有窗口时，曲线画的是窗口的**，没有窗口
-才画余额的曲线（`noteCardHistory`：`q.Balance != "" && len(q.Windows) == 0`）。
-所以插件把额度窗口的「剩余」做成**正好等于钱包余额**——窗口的
-`limit - amount = 余额`——这样窗口的曲线就是余额走势，而顶层的 `balance`
-另外给出卡片底部的「余额」那一行。
-
-窗口的读数由 magpie 记进 `quota-history.json`，读满两次、间隔够久就会画出曲线
-（每读一次只留一个点，间隔太近的会顶掉上一个）。
-
-密钥配了额度上限时（面板里的「设置配额上限」），额度窗口改用真的上限，
-显示成「已用 / 上限」。
+**关于额度与走势图。** 钱包制没有真实额度上限，`余额 + 累计消费` 不是一个站点配额。
+插件不再造一个「已用 / 上限」的假额度窗口：钱包账号只显示「累计消费」和「今日消费」，
+顶层的 `balance` 给出卡片底部的「余额」，magpie 也就用这条余额曲线画走势。
+只有网关真的报了 `quota.limit`（面板里设置了配额上限）时才显示「额度」窗口，
+显示成「已用 / 上限」。这样 ChatflowsAI 不会再出现 430 / 1700 这种被误读成额度的数字。
 
 用了「网页令牌」登录时，账号卡片上还会多一个「每日签到」的窗口，显示今天是否已签、
 累计签到次数。这是 `aside` 窗口，不参与路由决策。

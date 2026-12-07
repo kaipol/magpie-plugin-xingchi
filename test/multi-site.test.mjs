@@ -325,11 +325,42 @@ test("ChatflowsAI 网关 usage 全为零时改用面板统计显示消耗", asyn
       type: "oauth", access: "cf-key", panelToken: "cf-jwt", metadata: { site: "chatflowsai" },
     }))
     expect(usage.balance).toBe("1527.76 USD")
-    const quota = usage.windows.find(item => item.name === "额度")
-    expect(quota.amount).toBeCloseTo(122.23556266)
-    expect(quota.display).toContain("122.24 / 1650.00 USD")
+    expect(usage.windows.some(item => item.name === "额度")).toBe(false)
+    const spent = usage.windows.find(item => item.name === "累计消费")
+    expect(spent.display).toBe("122.24 USD")
     const today = usage.windows.find(item => item.name === "今日消费")
     expect(today.display).toBe("1.03 USD · 86 次请求 · 1840579 tokens")
+  })
+})
+
+test("ChatflowsAI 面板 actual cost 优先于网关读数", async () => {
+  await withFetch(async (url) => {
+    const target = new URL(String(url))
+    if (target.pathname === "/v1/usage") {
+      return Response.json({
+        balance: 100, remaining: 100, unit: "USD",
+        usage: { today: { requests: 1, total_tokens: 10, actual_cost: 1 }, total: { actual_cost: 2 } },
+      })
+    }
+    if (target.pathname === "/api/v1/usage/dashboard/stats") {
+      return json({
+        today_requests: 10, today_tokens: 1000, today_actual_cost: 5,
+        total_actual_cost: 50, total_cost: 150,
+      })
+    }
+    if (target.pathname === "/api/v1/user/profile") return json({ balance: 100 })
+    if (target.pathname === "/api/checkin/status") return new Response("{}", { status: 404 })
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const usage = await plugin.auth.usage(async () => ({
+      type: "api", key: "cf-panel-cost", metadata: { panelToken: "cf-panel-jwt" },
+    }))
+    expect(usage.balance).toBe("100.00 USD")
+    expect(usage.windows.some(item => item.name === "额度")).toBe(false)
+    expect(usage.windows.find(item => item.name === "累计消费").display).toBe("50.00 USD")
+    expect(usage.windows.find(item => item.name === "今日消费").display)
+      .toBe("5.00 USD · 10 次请求 · 1000 tokens")
   })
 })
 
