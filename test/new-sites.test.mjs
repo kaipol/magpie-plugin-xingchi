@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { OpenMindsPlugin, QingxiangPlugin } from "../index.mjs"
+import { ChatflowsAIPlugin, OpenMindsPlugin, QingxiangPlugin, XingchiPlugin } from "../index.mjs"
 import { SITES } from "../sites.mjs"
 
 const qingxiang = SITES.qingxiang
@@ -213,6 +213,54 @@ test("OpenMinds 签到接口返回未开放", async () => {
     const result = await plugin.auth.checkin(async () => openmindsAuth)
     expect(result.outcome).toBe("inactive")
   })
+})
+
+test("带签到的站点都会在额度刷新时自动补签", async () => {
+  const cases = [
+    {
+      factory: XingchiPlugin,
+      siteName: "Xingchi",
+      auth: { type: "api", key: "xingchi-auto-checkin", panelToken: "xingchi-auto-jwt", metadata: {} },
+      statusPath: "/api/v1/user/checkin",
+      status: { enabled: true, claimed_today: false, amount: 2 },
+      claim: { code: 0, data: { amount: 2 } },
+      claimPath: "/api/v1/user/checkin",
+    },
+    {
+      factory: ChatflowsAIPlugin,
+      siteName: "ChatflowsAI",
+      auth: { type: "api", key: "chatflows-auto-checkin", panelToken: "chatflows-auto-jwt", metadata: { site: "chatflowsai" } },
+      statusPath: "/api/checkin/status",
+      status: { enabled: true, checked_in: false, can_checkin: true, amount: 50 },
+      claim: { code: 0, data: { amount: 50 } },
+      claimPath: "/api/checkin",
+    },
+  ]
+  for (const entry of cases) {
+    const posts = []
+    await withFetch(async (url, init) => {
+      const target = new URL(String(url))
+      const method = init?.method ?? "GET"
+      if (target.pathname === "/v1/usage") {
+        return Response.json({ balance: 5, unit: "USD", usage: { today: {} }, daily_usage: [] })
+      }
+      if (target.pathname === "/api/v1/user/profile") return json({})
+      if (target.pathname === "/api/v1/usage/dashboard/stats") return json({})
+      if (target.pathname === entry.statusPath || target.pathname === entry.claimPath) {
+        if (method === "POST") {
+          posts.push(entry.siteName)
+          return Response.json(entry.claim)
+        }
+        return json(entry.status)
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    }, async () => {
+      const plugin = await entry.factory({})
+      await plugin.auth.usage(async () => entry.auth)
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(posts).toEqual([entry.siteName])
+    })
+  }
 })
 
 test("轻享AI 与 OpenMinds 不学习轮次也不压缩历史", async () => {

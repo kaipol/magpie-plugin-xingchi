@@ -6,6 +6,8 @@ export const SITES = Object.freeze({
     panelSite: "https://xingchiapi.com",
     // 面板自带签到接口：/api/v1/user/checkin，令牌同面板会话。
     checkin: Object.freeze({ style: "panel" }),
+    // 额度刷新时顺带补签，不依赖 magpie 的 pluginCheckins 默认值。
+    autoCheckin: true,
   }),
   chatflowsai: Object.freeze({
     id: "chatflowsai",
@@ -18,6 +20,8 @@ export const SITES = Object.freeze({
       statusPath: "/api/checkin/status",
       claimPath: "/api/checkin",
     }),
+    // 有签到：额度刷新时顺带补签。
+    autoCheckin: true,
     // 该站的回复流偶尔在 200 之后中断。先读完整段再交给 magpie，
     // 失败时保持零输出，路由组才能切到下一个供应商。
     bufferStreams: true,
@@ -44,6 +48,8 @@ export const SITES = Object.freeze({
       statusPath: "/api/checkin/status",
       claimPath: "/api/checkin",
     }),
+    // 有签到：额度刷新时顺带补签。
+    autoCheckin: true,
   }),
   apifuli: Object.freeze({
     id: "apifuli",
@@ -58,6 +64,8 @@ export const SITES = Object.freeze({
     }),
     // 该站只适配签到和常规供应商能力，不做轮次学习与历史封装。
     conversationLimits: false,
+    // 有签到：额度刷新时顺带补签。
+    autoCheckin: true,
   }),
   apikeyCasa: Object.freeze({
     id: "apikey-casa",

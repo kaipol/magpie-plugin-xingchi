@@ -302,6 +302,18 @@ function signinCheckinData(state) {
   }
 }
 
+// 星驰面板签到：claimed_today / amount / total_count。
+function panelCheckinData(state) {
+  const status = state?.data ?? {}
+  const amount = Number(status.amount)
+  return {
+    status,
+    enabled: status.enabled !== false,
+    checkedIn: status.claimed_today === true,
+    amount: Number.isFinite(amount) ? amount : undefined,
+  }
+}
+
 // 自定义签到状态：两站字段不完全相同，按实际返回取值，不写死金额或重置时间。
 function customCheckinData(state) {
   const status = state?.data ?? {}
@@ -1077,11 +1089,11 @@ async function readPanelUsageStats(panelBase, auth, ua) {
 const autoCheckinDays = new Map()
 
 // magpie 的每日签到是逐个供应商的开关（settings.json 的 pluginCheckins），
-// 新加的站点默认不在里面。额度刷新时顺带补签一次，按北京日去重，
-// 失败 30 分钟后再试；签到失败不影响额度读取。
-async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
+// 新加的站点默认不在里面。所有带签到的供应商都在额度刷新时顺带补签一次，
+// 按北京日去重，失败 30 分钟后再试；签到失败不影响额度读取。
+async function autoCheckinOnce(input, auth, panelBase, site, providerId, ua) {
+  if (site.autoCheckin !== true || !site.checkin) return
   const mode = checkinMode(site)
-  if (site.autoCheckin !== true || (mode !== "redeem" && mode !== "signin")) return
   const key = apiKeyOf(auth)
   const token = String(panelTokenOf(auth) ?? "").trim()
   if (!key || !token) return
@@ -1095,26 +1107,34 @@ async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
     const nextAt = Date.now() + 30 * 60 * 1000
     try {
       const signal = AbortSignal.timeout(5000)
-      const read = (value) => panelRequest(
-        panelBase,
-        checkinStatusPath(site, mode),
-        { token: value, ua, signal },
-      )
+      const read = (value) => mode === "custom"
+        ? panelApiRequest(panelBase, site.checkin.statusPath, { token: value, ua, signal })
+        : panelRequest(panelBase, checkinStatusPath(site, mode), { token: value, ua, signal })
       const state = await read(token)
       // 401 交给 auth.refresh / readPanelUsageWindows 处理，避免两个
       // 并发任务拿同一个 refresh_token 各换一次、互相作废。
-      if (!state.ok) return
-      const summary = mode === "signin" ? signinCheckinData(state) : redeemCheckinData(state)
+      // 404 表示站点没有签到接口，今天不用再试。
+      if (!state.ok) {
+        done = state.status === 404
+        return
+      }
+      const summary = mode === "custom" ? customCheckinData(state)
+        : mode === "signin" ? signinCheckinData(state)
+          : mode === "redeem" ? redeemCheckinData(state)
+            : panelCheckinData(state)
       if (!summary.enabled || summary.checkedIn) {
         done = true
         return
       }
-      const claim = await panelRequest(
-        panelBase,
-        site.checkin.claimPath,
-        { method: "POST", token, ua, signal },
-      )
+      // 自定义签到页有「可签到时段」，不在时段内先不领，30 分钟后再看。
+      if (mode === "custom" && !summary.canCheckin) return
+      // 星驰的 checkin 预设只有样式，领取地址沿用面板默认路径。
+      const claimPath = site.checkin.claimPath ?? "/user/checkin"
+      const claim = mode === "custom"
+        ? await panelApiRequest(panelBase, claimPath, { method: "POST", token, ua, signal })
+        : await panelRequest(panelBase, claimPath, { method: "POST", token, ua, signal })
       done = panelSucceeded(claim) || claim.status === 409 || claim.code === 409 ||
+        claim.reason === "CHECKIN_ALREADY_CLAIMED" ||
         claim.data?.already_checked_in === true ||
         /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))
     } catch {
@@ -1544,7 +1564,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             .catch(() => ({ windows: [], balance: undefined }))
           // apikey.casa 这类新供应商的 magpie 签到开关默认不在列表里，
           // 额度刷新时顺带补签；失败不影响额度读取。
-          void autoRedeemCheckin(input, auth, panelBase, site, providerId, ua)
+          void autoCheckinOnce(input, auth, panelBase, site, providerId, ua)
           let u = {}
           let gatewayError = ""
           try {

@@ -182,9 +182,10 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | 轻享AI | `GET /api/v1/check-in/status`、`POST /api/v1/check-in` | 由面板返回；北京时间 0 点重置，奖励与连续天数看状态 |
 | OpenMinds | 无签到活动 | 只接入供应商、余额与计费 |
 
-Apikey Casa 与轻享AI 是后加的供应商，magpie 的 `settings.json` 里 `pluginCheckins` 默认没有它们。
-插件会在额度刷新时顺带补签（北京时间每日一次，失败 30 分钟后重试），不需要手动打开
-供应商签到开关；已签过或站点未开放时不会重复领取。
+所有有签到的站点（星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI）都会在额度刷新时
+顺带补签（北京时间每日一次，失败 30 分钟后再试），不需要依赖 magpie `settings.json` 里
+`pluginCheckins` 的默认值，也不需要手动打开供应商签到开关；已签过或站点未开放时不会重复领取。
+OpenMinds 没有签到活动，只显示余额与计费。
 
 星驰的接口返回：
 
