@@ -28,15 +28,8 @@ export const SITES = Object.freeze({
     // 网关 /v1/usage 可能停用或只有 key 级读数；面板的 dashboard/stats
     // 是账号级 actual cost，计费卡片优先用它。
     panelUsageAuthoritative: true,
-    // 只计用户亲自输入：工具续发永远不计。每会话滚动 1 小时最多 100 次，
-    // 超过后本地拒绝并提示换窗口 / /new / /clear。
-    turnLimit: Object.freeze({
-      unit: "user",
-      max: 100,
-      windowMs: 60 * 60 * 1000,
-      includeToolResults: false,
-      modelActions: false,
-    }),
+    // 取消对话轮次限制与历史压缩：不本地拒绝、不学习轮次、不改写历史。
+    conversationLimits: false,
   }),
   omniai: Object.freeze({
     id: "omniai",

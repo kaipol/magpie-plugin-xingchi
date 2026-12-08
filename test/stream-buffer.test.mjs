@@ -126,6 +126,74 @@ test("ChatflowsAI 完整流会先读完再原样放行", async () => {
   })
 })
 
+test("完成的终止事件超过前缀上限时仍按完整流放行", async () => {
+  const padding = "x".repeat(80 * 1024)
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" }),
+    event({
+      type: "response.completed",
+      response: { status: "completed", output: [], attribution: { padding } },
+    }),
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-big-done" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("response.completed")
+  })
+})
+
+test("只发 [DONE] 的流也按完成处理", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" }),
+    "data: [DONE]\n\n",
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-done-only" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("[DONE]")
+  })
+})
+
+test("分块到达的超大终止事件仍按完整流放行", async () => {
+  const payload = {
+    type: "response.completed",
+    response: { status: "completed", output: [], attribution: { padding: "x".repeat(80 * 1024) } },
+  }
+  const raw = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" }),
+    event(payload),
+  ].join("")
+  const encoder = new TextEncoder()
+  const body = new ReadableStream({
+    start(controller) {
+      // 第一段超过 64 KiB 且不包含事件边界，模拟真实的网络分块。
+      controller.enqueue(encoder.encode(raw.slice(0, 70 * 1024)))
+      controller.enqueue(encoder.encode(raw.slice(70 * 1024)))
+      controller.close()
+    },
+  })
+  await withFetch(async () => new Response(body, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "buffer-chunked-done" }))
+    const response = await client.fetch(`${site.baseUrl}/responses`, request())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("response.completed")
+  })
+})
+
 test("bufferChatflowsStream=false 时保留原来的边读边转发", async () => {
   const stream = [
     event({ type: "response.created", response: { status: "in_progress" } }),

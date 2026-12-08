@@ -6,6 +6,9 @@ const MAX_BUFFER_BYTES = 24 * 1024 * 1024
 class StreamLimits {
   decoder = new TextDecoder()
   text = ""
+  // 超过前缀上限的部分块只保留开头：终止事件（如 ChatflowsAI 的
+  // response.completed）可能带很大的用量明细，不能因为块大就整块丢掉。
+  head = ""
   started = false
   ended = false
   limit
@@ -19,36 +22,53 @@ class StreamLimits {
     if (final) this.text += "\n\n"
     let boundary
     while ((boundary = this.text.match(/\r?\n\r?\n/))) {
-      const block = this.text.slice(0, boundary.index)
+      const savedHead = this.head
+      this.head = ""
+      const tail = this.text.slice(0, boundary.index)
       this.text = this.text.slice(boundary.index + boundary[0].length)
-      if (block.length > MAX_PREFIX_BYTES) continue
-      const lines = block.split(/\r?\n/)
+      const block = savedHead || tail
+      const oversized = Boolean(savedHead)
+      const head = oversized ? block.slice(0, MAX_PREFIX_BYTES) : block
+      const lines = head.split(/\r?\n/)
       const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim()
       const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n")
       let payload
-      try { payload = JSON.parse(data) } catch { continue }
-      const type = payload?.type ?? event
+      try { payload = JSON.parse(data) } catch { payload = undefined }
+      let type = payload?.type ?? event
+      // 超大块没有完整 JSON，但 type 通常在开头，用正则兜底。
+      if (!type && oversized) type = /"type"\s*:\s*"([^"]+)"/.exec(head)?.[1]
+      // Responses 一般以 response.completed 结束；有的网关只发 [DONE]。
+      const doneMark = data.trim() === "[DONE]" || lines.some(line => line.trim() === "data: [DONE]")
       if (type === "response.failed" || type === "error") {
         this.failed = true
         const error = payload?.response?.error ?? payload?.error ?? payload
-        if (typeof error?.code === "string") this.errorCode = error.code
-        const message = typeof error?.message === "string" ? error.message
-          : typeof error === "string" ? error : ""
+        const code = typeof error?.code === "string" ? error.code
+          : /"code"\s*:\s*"([^"]+)"/.exec(head)?.[1]
+        if (typeof code === "string") this.errorCode = code
+        const rawMessage = typeof error?.message === "string" ? error.message
+          : typeof error === "string" ? error
+            : /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(head)?.[1]
+        const message = typeof rawMessage === "string" ? rawMessage.replace(/\\"/g, "\"") : ""
         if (message) this.errorText = message.slice(0, 500)
-        const feedback = parseTurnFeedback(payload)
+        const feedback = payload ? parseTurnFeedback(payload) : undefined
         if (feedback !== undefined) {
           this.feedback = feedback
           this.limit = feedback.limit
         }
         this.ended = true
-      } else if (type === "response.completed" || type === "response.incomplete") {
+      } else if (type === "response.completed" || type === "response.incomplete" || doneMark) {
         this.ended = true
       } else if (type && type !== "response.created" && type !== "response.in_progress" && type !== "ping") {
+        this.started = true
+      } else if (oversized) {
         this.started = true
       }
       if (payload?.response?.output?.length) this.started = true
     }
-    if (this.text.length > MAX_PREFIX_BYTES) this.text = ""
+    if (this.text.length > MAX_PREFIX_BYTES) {
+      if (!this.head) this.head = this.text.slice(0, MAX_PREFIX_BYTES)
+      this.text = this.text.slice(-8)
+    }
   }
 }
 

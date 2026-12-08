@@ -364,7 +364,7 @@ test("ChatflowsAI 面板 actual cost 优先于网关读数", async () => {
   })
 })
 
-test("新站普通响应分别学习轮数，重新加载后读取各自的持久缓存", async () => {
+test("ChatflowsAI 不学习轮数，OmniAI 与星驰继续学习并读取各自的持久缓存", async () => {
   await withDirectory(async directory => {
     const sent = { chatflowsai: [], omniai: [], xingchi: [] }
     const limits = { chatflowsai: 20, omniai: 10, xingchi: 100 }
@@ -384,14 +384,17 @@ test("新站普通响应分别学习轮数，重新加载后读取各自的持�
         for (const site of newSites) {
           const plugin = await pluginFor(site, { directory })
           const client = await plugin.auth.loader(async () => account(site))
-          expect((await send(client, conversation(21))).status).toBe(200)
+          const response = await send(client, conversation(21))
+          // ChatflowsAI 已取消对话限制：不学习、不封装，超限错误原样返回。
+          expect(response.status).toBe(site.id === "chatflowsai" ? 400 : 200)
         }
       }
       const plugin = await XingchiPlugin({ directory })
       const legacy = await plugin.auth.loader(async () => account(SITES.xingchi))
       expect((await send(legacy, conversation(21))).status).toBe(200)
-      expect(sent).toEqual({ chatflowsai: [21, 16, 16], omniai: [21, 6, 6], xingchi: [21] })
+      expect(sent).toEqual({ chatflowsai: [21, 21], omniai: [21, 6, 6], xingchi: [21] })
       expect(await readFile(join(directory, "xingchi-turn-limits.json"), "utf8")).not.toContain("fixture-shared-key")
+      expect(await readFile(join(directory, "xingchi-turn-limits.json"), "utf8")).not.toContain(SITES.chatflowsai.baseUrl)
     })
   })
 })

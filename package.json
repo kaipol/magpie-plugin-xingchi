@@ -46,8 +46,8 @@
     "icon": "https://raw.githubusercontent.com/kaipol/magpie-plugin-xingchi/main/icon.svg",
     "name": "Xingchi / ChatflowsAI / OmniAI / Apifuli / Apikey Casa / 轻享AI / OpenMinds",
     "summary": {
-      "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli, Apikey Casa, 轻享AI and OpenMinds coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in, failover-friendly ChatflowsAI streaming and a 100-user-input hourly window.",
-      "zh": "星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI 与 OpenMinds 编程网关：浏览器登录、多账号、额度窗口、每日签到、ChatflowsAI 可切换的整段流，以及每会话 1 小时 100 次用户输入限制。"
+      "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli, Apikey Casa, 轻享AI and OpenMinds coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in and failover-friendly ChatflowsAI streaming.",
+      "zh": "星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI 与 OpenMinds 编程网关：浏览器登录、多账号、额度窗口、每日签到，以及 ChatflowsAI 可切换的整段流。"
     },
     "maxConcurrency": 4,
     "options": {
