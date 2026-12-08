@@ -75,6 +75,32 @@ export const SITES = Object.freeze({
     // magpie 的每日签到开关默认不含新供应商；这里在额度刷新时顺带补签。
     autoCheckin: true,
   }),
+  qingxiang: Object.freeze({
+    id: "qingxiang",
+    name: "轻享AI",
+    baseUrl: "https://gogo.aiqingxiang.xyz/v1",
+    panelSite: "https://gogo.aiqingxiang.xyz",
+    // 新版 Sub2API 签到接口：GET 状态，POST 领取，路径在 /api/v1 下。
+    checkin: Object.freeze({
+      style: "signin",
+      statusPath: "/check-in/status",
+      claimPath: "/check-in",
+    }),
+    // 只签到与常规供应商能力，不做轮次学习与历史封装。
+    conversationLimits: false,
+    // 面板 dashboard/stats 是账号级真实消耗，计费卡片以它为准。
+    panelUsageAuthoritative: true,
+    autoCheckin: true,
+  }),
+  openminds: Object.freeze({
+    id: "openminds",
+    name: "OpenMinds",
+    baseUrl: "https://openminds.one/v1",
+    panelSite: "https://openminds.one",
+    // 该站没有每日签到活动，只接入供应商与余额能力。
+    conversationLimits: false,
+    panelUsageAuthoritative: true,
+  }),
 })
 
 export function resolveSite(id = "xingchi") {

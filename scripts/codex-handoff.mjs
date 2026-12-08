@@ -168,7 +168,7 @@ export async function readMagpieOptions(configFile, pluginDirectory) {
   return {}
 }
 
-const ROUTED_MODEL = /^(xingchi|chatflowsai|omniai|apifuli|apikey-casa)\/(.+)$/
+const ROUTED_MODEL = new RegExp(`^(${Object.values(SITES).map(site => site.id).join("|")})\\/(.+)$`)
 
 export async function readHandoffTurnLimit(model, directory, baseUrl = SITES.xingchi.baseUrl) {
   const routed = typeof model === "string" ? model.match(ROUTED_MODEL) : null

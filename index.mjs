@@ -242,10 +242,19 @@ async function panelApiRequest(panelBase, path, options = {}) {
 }
 
 // 星驰用面板自带的 /user/checkin；ChatflowsAI/OmniAI 用自定义签到页的
-// /api/checkin 系列；Apifuli 用面板里的 /redeem/checkin。
+// /api/checkin 系列；Apifuli/Apikey Casa 用面板里的 /redeem/checkin；
+// 轻享AI 用新版 Sub2API 的 /check-in 系列。
 function checkinMode(site) {
   const style = site?.checkin?.style
-  return style === "custom" || style === "redeem" ? style : "panel"
+  return style === "custom" || style === "redeem" || style === "signin" ? style : "panel"
+}
+
+// 每个样式的签到状态接口：自定义页面挂在站点根下，其余挂在 /api/v1 下；
+// 兑换签到顺带查当月日历，新版签到直接读状态。
+function checkinStatusPath(site, mode) {
+  if (mode === "custom" || mode === "signin") return site.checkin.statusPath
+  if (mode === "redeem") return `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`
+  return "/user/checkin"
 }
 
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
@@ -275,6 +284,21 @@ function redeemCheckinData(state) {
     until: typeof status.next_reset_at === "string" && status.next_reset_at
       ? status.next_reset_at
       : nextBeijingMidnight(),
+  }
+}
+
+// 新版 Sub2API 的签到状态：checked_in_today / today_reward / current_streak。
+function signinCheckinData(state) {
+  const status = state?.data ?? {}
+  const amount = Number(status.today_reward)
+  const streak = Number(status.current_streak)
+  return {
+    status,
+    enabled: status.enabled !== false,
+    checkedIn: status.checked_in_today === true,
+    amount: Number.isFinite(amount) ? amount : undefined,
+    streak: Number.isFinite(streak) ? streak : undefined,
+    until: nextBeijingMidnight(),
   }
 }
 
@@ -1053,10 +1077,11 @@ async function readPanelUsageStats(panelBase, auth, ua) {
 const autoCheckinDays = new Map()
 
 // magpie 的每日签到是逐个供应商的开关（settings.json 的 pluginCheckins），
-// 新加的 apikey.casa 默认不在里面。额度刷新时顺带补签一次，按北京日去重，
+// 新加的站点默认不在里面。额度刷新时顺带补签一次，按北京日去重，
 // 失败 30 分钟后再试；签到失败不影响额度读取。
 async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
-  if (site.autoCheckin !== true || checkinMode(site) !== "redeem") return
+  const mode = checkinMode(site)
+  if (site.autoCheckin !== true || (mode !== "redeem" && mode !== "signin")) return
   const key = apiKeyOf(auth)
   const token = String(panelTokenOf(auth) ?? "").trim()
   if (!key || !token) return
@@ -1072,14 +1097,14 @@ async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
       const signal = AbortSignal.timeout(5000)
       const read = (value) => panelRequest(
         panelBase,
-        `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`,
+        checkinStatusPath(site, mode),
         { token: value, ua, signal },
       )
       const state = await read(token)
       // 401 交给 auth.refresh / readPanelUsageWindows 处理，避免两个
       // 并发任务拿同一个 refresh_token 各换一次、互相作废。
       if (!state.ok) return
-      const summary = redeemCheckinData(state)
+      const summary = mode === "signin" ? signinCheckinData(state) : redeemCheckinData(state)
       if (!summary.enabled || summary.checkedIn) {
         done = true
         return
@@ -1090,6 +1115,7 @@ async function autoRedeemCheckin(input, auth, panelBase, site, providerId, ua) {
         { method: "POST", token, ua, signal },
       )
       done = panelSucceeded(claim) || claim.status === 409 || claim.code === 409 ||
+        claim.data?.already_checked_in === true ||
         /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))
     } catch {
       // 留给额度刷新下一次重试。
@@ -1112,9 +1138,7 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
   const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
   const readCheckin = (token) => mode === "custom"
     ? panelApiRequest(panelBase, site.checkin.statusPath, { token, ua, signal }).catch(() => null)
-    : mode === "redeem"
-      ? read(`${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`, token)
-      : read("/user/checkin", token)
+    : read(checkinStatusPath(site, mode), token)
   let [checkin, profile] = await Promise.all([
     readCheckin(token),
     read("/user/profile", token),
@@ -1148,8 +1172,8 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
           aside: true,
         })
       }
-    } else if (mode === "redeem") {
-      const summary = redeemCheckinData(checkin)
+    } else if (mode === "redeem" || mode === "signin") {
+      const summary = mode === "signin" ? signinCheckinData(checkin) : redeemCheckinData(checkin)
       if (summary.enabled) {
         windows.push({
           name: "每日签到",
@@ -1376,7 +1400,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           // 点一下就能登录：起一个浏览器窗口让用户正常登录，
           // 插件用 CDP 把面板的会话令牌取回来。
           type: "oauth",
-          label: `${site.name} 浏览器登录（可自动签到）`,
+          label: `${site.name} 浏览器登录${site.checkin ? "（可自动签到）" : ""}`,
           authorize: async () => {
             const login = await browserAuthorize({ panelBase, userAgent, loginSite, name: site.name })
             return { ...login, callback: async () => siteAccount(await login.callback(), site) }
@@ -1399,7 +1423,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           // 网页令牌方式：签到需要面板的 JWT，API key 干不了这事。
           // 面板登录被 Turnstile 守着，只能让用户从浏览器里复制令牌。
           type: "api",
-          label: `${site.name} 网页令牌（可自动签到）`,
+          label: `${site.name} 网页令牌${site.checkin ? "（可自动签到）" : ""}`,
           prompts: [
             {
               type: "password",
@@ -1637,11 +1661,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
         const ua = pickUserAgent(null, userAgent)
         const mode = checkinMode(site)
-        const statusPath = mode === "custom"
-          ? site.checkin.statusPath
-          : mode === "redeem"
-            ? `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`
-            : "/user/checkin"
+        const statusPath = checkinStatusPath(site, mode)
         const readState = (token) => mode === "custom"
           ? panelApiRequest(panelBase, statusPath, { token, ua })
           : panelRequest(panelBase, statusPath, { token, ua })
@@ -1781,6 +1801,58 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             }
           }
           if (claim.status === 409 || claim.code === 409 ||
+              /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))) {
+            return {
+              outcome: "done",
+              until: summary.until,
+              message: "今天已经签过到了",
+            }
+          }
+          return {
+            outcome: "failed",
+            message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
+          }
+        }
+
+        if (mode === "signin") {
+          if (!panelSucceeded(state)) {
+            return {
+              outcome: "failed",
+              message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
+            }
+          }
+          const summary = signinCheckinData(state)
+          if (!summary.enabled) {
+            return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
+          }
+          if (summary.checkedIn) {
+            return {
+              outcome: "done",
+              streak: summary.streak,
+              until: summary.until,
+              message: `今天已签到${summary.streak !== undefined ? `，连续 ${summary.streak} 天` : ""}`,
+            }
+          }
+
+          let claim
+          try {
+            claim = await panelRequest(panelBase, site.checkin.claimPath, { method: "POST", token, ua })
+          } catch (err) {
+            return { outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` }
+          }
+          // 已经签过时接口仍可能返回 200，用 already_checked_in 区分。
+          if (panelSucceeded(claim) && claim.data?.already_checked_in !== true) {
+            const credit = Number(claim.data?.reward_amount ?? summary.amount)
+            const streak = Number(claim.data?.current_streak ?? summary.streak)
+            return {
+              outcome: "claimed",
+              credit: Number.isFinite(credit) ? credit : undefined,
+              streak: Number.isFinite(streak) ? streak : undefined,
+              until: summary.until,
+              message: `签到成功，获得 ¥${Number.isFinite(credit) ? credit : 0} 余额`,
+            }
+          }
+          if (claim.data?.already_checked_in === true || claim.status === 409 || claim.code === 409 ||
               /already|已签到|已领取/i.test(String(claim.message ?? claim.reason ?? ""))) {
             return {
               outcome: "done",
@@ -2329,6 +2401,14 @@ export const ApifuliPlugin = (input, options = {}) =>
 // Apikey Casa 与 Apifuli 同平台：有签到，不启用轮次学习和历史封装。
 export const ApikeyCasaPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.apikeyCasa)
+
+// 轻享AI（gogo.aiqingxiang.xyz）：新版 Sub2API 签到，不启用轮次学习和历史封装。
+export const QingxiangPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.qingxiang)
+
+// OpenMinds：没有签到活动，只接入供应商、余额和计费能力。
+export const OpenMindsPlugin = (input, options = {}) =>
+  singleSitePlugin(input, options, SITES.openminds)
 
 // 星驰供应商；旧版合并供应商保存的带 metadata.site 账号仍按原站点路由，
 // 这些账号的凭据写回 xingchi，不迁移、不丢失。
