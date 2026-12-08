@@ -8,6 +8,9 @@ export const SITES = Object.freeze({
     checkin: Object.freeze({ style: "panel" }),
     // 额度刷新时顺带补签，不依赖 magpie 的 pluginCheckins 默认值。
     autoCheckin: true,
+    // max 推理的长回复偶尔在正文之后被上游中断；只对这一档整段缓冲，
+    // 让失败保持零输出，路由组才能安全换成员。普通档位继续边读边转发。
+    bufferStreams: "max",
   }),
   chatflowsai: Object.freeze({
     id: "chatflowsai",

@@ -1394,7 +1394,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   // 默认保留 GPT 的 max；只有显式关闭或上游明确拒绝时才降级 xhigh。
   const preserveMax = options?.preserveMax !== false
   // ChatflowsAI 的 200 中断只有在本插件零输出时才允许 magpie 换成员。
-  const bufferStreams = site.bufferStreams === true && options?.bufferChatflowsStream !== false
+  // 星驰只缓冲 max 推理档：这一档的长回复最容易在正文之后被上游中断。
+  const bufferStreams = options?.bufferChatflowsStream === false ? false : site.bufferStreams
   // ChatflowsAI 只按用户亲自输入计数；其他站点继续用原有的自适应模型轮数。
   const userTurnLimit = site.turnLimit?.unit === "user" ? site.turnLimit : undefined
   const modelTurnLimits = site.turnLimit?.modelActions !== false
@@ -2088,10 +2089,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                   ? Math.floor(Math.min(feedback.rejectedAt, sentModels) / 2) : Math.max(0, feedback.limit - 5)
                 await turnLimits.remember(modelScope, proposed, "model")
               }
+              const attemptStarted = Date.now()
               const fetched = await fetch(input, { ...init, headers, body, redirect })
               // ChatflowsAI 偶发 200 后中断。整段读完再交给 magpie：
               // 成功时一次放出完整流，失败时这里仍是零输出，magpie 才会换成员。
-              const buffered = bufferStreams && isResponsesStreamRequest(input, fetched)
+              // 星驰只对 max 档做同样的缓冲。
+              const shouldBuffer = bufferStreams === true ||
+                (bufferStreams === "max" && maxRequested)
+              const buffered = shouldBuffer && isResponsesStreamRequest(input, fetched)
                 ? await bufferStreamResponse(fetched)
                 : null
               const canFallbackUa = !claudeRequest &&
@@ -2136,8 +2141,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               }
               // 缓冲流在零输出时中断：先在同一个账号上重试一次，别让 magpie
               // 把这次瞬时中断记成 502 并让账号休息。缓冲区里没有发出的内容，
-              // 重试不会产生重复文本或重复工具调用。
+              // 重试不会产生重复文本或重复工具调用。已经等了几分钟的长请求
+              // 不再重试，避免把等待时间翻倍。
               const transientStream = buffered && !buffered.ok && fetched.ok && !buffered.tooLarge &&
+                Date.now() - attemptStarted < 90_000 &&
                 (buffered.ended === false ||
                   /interrupted|ECONNRESET|connection (?:lost|reset)|stream failed|socket/i.test(buffered.errorText))
               if (transientStream && !streamRetried) {

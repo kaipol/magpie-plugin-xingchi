@@ -523,7 +523,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
 | `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
-| `bufferChatflowsStream` | `true` | ChatflowsAI 先读完整个回复再交给 magpie。上游 200 后中断时保持零输出并返回可切换错误；代价是首字延迟到整段完成。关闭后恢复边读边转发，但已输出的中断无法再换供应商。 |
+| `bufferChatflowsStream` | `true` | ChatflowsAI 先读完整个回复再交给 magpie；星驰只对 max 推理档这样做。上游 200 后中断时保持零输出并返回可切换错误；代价是首字延迟到整段完成。关闭后全部恢复边读边转发，但已输出的中断无法再换供应商。 |
 | `codexAutoHandoff` | `false` | 通过下方的 Codex 钩子自动创建续接会话。 |
 | `codexAutoOpen` | `true` | 交接完成后在 Codex 桌面端打开新会话；仅在自动续接开启时作用。 |
 
@@ -716,8 +716,14 @@ Claude 的 `max` 始终保留，不受该开关影响。
 避免重复输出会拒绝切换。插件默认把 ChatflowsAI 的 Responses 流先读完：正常时一次放出完整
 流，失败时还没有字节流向 magpie，改为返回 502/429 等可切换错误，路由组就能继续问下一个
 供应商。代价是 ChatflowsAI 的首字时间变成整段生成时间；可在插件选项里把
-`bufferChatflowsStream` 设为 `false` 恢复流式。此行为只作用于 `/responses` 流，
-Chat Completions 的 `[DONE]` 流和普通 JSON 响应不受影响。
+`bufferChatflowsStream` 设为 `false` 恢复流式。
+
+星驰只对 `reasoning.effort=max` 的请求做同样的整段缓冲：max 档的长回复最容易在正文之后被
+上游 `HTTP/2 stream failed` 或 `response stream timed out` 中断，缓冲后这类失败仍是零输出，
+路由组可以安全换成员；普通档位继续边读边转发，`max` 请求的首字时间变为整段生成时间。
+缓冲失败后的同账号重试只在一定时间内进行（约 90 秒），已经等了几分钟的长请求不再重试，
+避免把等待时间翻倍。此行为只作用于 `/responses` 流，Chat Completions 的 `[DONE]` 流和
+普通 JSON 响应不受影响。
 
 **关于额度与走势图。** 钱包制没有真实额度上限，`余额 + 累计消费` 不是一个站点配额。
 插件不再造一个「已用 / 上限」的假额度窗口：钱包账号只显示「累计消费」和「今日消费」，

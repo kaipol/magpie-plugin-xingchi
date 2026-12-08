@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { ChatflowsAIPlugin } from "../index.mjs"
+import { ChatflowsAIPlugin, XingchiPlugin } from "../index.mjs"
 import { SITES } from "../sites.mjs"
 
 const site = SITES.chatflowsai
+const xingchi = SITES.xingchi
 
 const event = (payload) => `event: ${payload.type}\ndata: ${JSON.stringify(payload)}\n\n`
 const request = (key) => ({
@@ -191,6 +192,62 @@ test("分块到达的超大终止事件仍按完整流放行", async () => {
     const response = await client.fetch(`${site.baseUrl}/responses`, request())
     expect(response.status).toBe(200)
     expect(await response.text()).toContain("response.completed")
+  })
+})
+
+test("星驰 max 档的 200 流中断时零输出返回可切换错误", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial answer" }),
+  ].join("")
+  const body = JSON.stringify({
+    model: "gpt-6.1-sol",
+    input: "hello",
+    stream: true,
+    reasoning: { effort: "max" },
+  })
+  let calls = 0
+  await withFetch(async (url) => {
+    expect(String(url)).toBe(`${xingchi.baseUrl}/responses`)
+    calls++
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+  }, async () => {
+    const plugin = await XingchiPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "xingchi-max-buffer" }))
+    const response = await client.fetch(`${xingchi.baseUrl}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    })
+    expect(response.status).toBe(502)
+    expect((await response.json()).error.code).toBe("upstream_stream_failed")
+    // 第一次失败后会在同账号重试一次，仍然是零输出。
+    expect(calls).toBe(2)
+  })
+})
+
+test("星驰非 max 档保持边读边转发", async () => {
+  const stream = [
+    event({ type: "response.created", response: { status: "in_progress" } }),
+    event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "partial" }),
+  ].join("")
+  await withFetch(async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  }), async () => {
+    const plugin = await XingchiPlugin({})
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "xingchi-low-stream" }))
+    const response = await client.fetch(`${xingchi.baseUrl}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-6.1-sol",
+        input: "hello",
+        stream: true,
+        reasoning: { effort: "medium" },
+      }),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain("partial")
   })
 })
 
