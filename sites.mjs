@@ -119,8 +119,7 @@ export const SITES = Object.freeze({
     name: "KEY RUO",
     baseUrl: "https://api.keyruo.com/v1",
     panelSite: "https://api.keyruo.com",
-    // 只有供应商、余额与计费，没有签到活动；不启用轮次学习与历史封装。
-    conversationLimits: false,
+    // 没有签到活动；启用对话轮数学习与历史封装（上游报超限后自动学习并压缩）。
     panelUsageAuthoritative: true,
   }),
 })

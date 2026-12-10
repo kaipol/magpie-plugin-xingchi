@@ -15,7 +15,7 @@
 | KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
 
 九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
-Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 明确关闭轮次学习与历史封装。下面带日期的线上实测记录来自星驰，
+Apifuli、Apikey Casa、轻享AI、OpenMinds 与 AGI 关闭轮次学习与历史封装；KEY RUO 启用自适应的轮数学习与历史封装。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
@@ -52,8 +52,8 @@ magpie plugin add ./magpie-plugin-xingchi
 
 每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
 分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
-Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 只适配签到/余额和常规供应商能力，
-**不使用对话轮次学习与历史封装**。
+Apifuli、Apikey Casa、轻享AI、OpenMinds 与 AGI 只适配签到/余额和常规供应商能力，
+**不使用对话轮次学习与历史封装**；KEY RUO 使用自适应的轮次学习与历史封装。
 
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
@@ -66,8 +66,8 @@ Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 只适配签到/�
 `xingchi` 会按账号里的站点标记路由，无需重新登录；新账号请使用各自的供应商。
 
 动态轮次和模型回复预算继续按实际网关、key 和模型分别缓存，分组缓存也按站点隔离。
-ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 不写这些观察值，
-请求始终带原始历史发送，也不做本地轮次拒绝。Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
+ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds 与 AGI 不写这些观察值，
+请求始终带原始历史发送，也不做本地轮次拒绝；KEY RUO 与其他启用轮次学习的站点一样写入观察值。Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
 
 ## 三种登录方式
 
@@ -334,7 +334,7 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
 
 #### 会话轮次限制
 
-本节只适用于启用该能力的供应商。**Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 不参与**：插件不读取也不写入它们的轮次观察值，
+本节只适用于启用该能力的供应商。**Apifuli、Apikey Casa、轻享AI、OpenMinds 与 AGI 不参与**：插件不读取也不写入它们的轮次观察值，
 不封装历史、不因超限重试，请求按原始历史发送（仍会做 `store`、`previous_response_id`
 和 system/developer 角色等协议改写）。
 

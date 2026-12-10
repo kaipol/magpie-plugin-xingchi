@@ -93,33 +93,58 @@ test("AGI 与 KEY RUO 的签到接口返回未开放", async () => {
   }
 })
 
-test("AGI 与 KEY RUO 不学习轮次也不压缩历史", async () => {
-  for (const [factory, site] of [[AGIPlugin, SITES.agi], [KeyRuoPlugin, SITES.keyruo]]) {
-    await withDirectory(async directory => {
-      const sent = []
-      await withFetch(async (url, init) => {
-        expect(String(url)).toBe(`${site.baseUrl}/responses`)
-        sent.push(JSON.parse(init.body))
-        return Response.json({ error: {
-          code: "session_turn_limit_exceeded", message: "当前会话已满 20 轮对话",
-        } }, { status: 400 })
-      }, async () => {
-        const plugin = await factory({ directory }, { historyPacking: true })
-        const client = await plugin.auth.loader(async () => accounts[site.id])
-        const response = await client.fetch(`${site.baseUrl}/responses`, {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            model: "gpt-6.1-sol", input: conversation(25),
-            store: true, previous_response_id: "old-response",
-          }),
-        })
-        expect(response.status).toBe(400)
-        expect(sent.length).toBe(1)
-        expect(userCount(sent[0].input)).toBe(25)
-        expect(sent[0].store).toBe(false)
-        expect(sent[0].previous_response_id).toBeUndefined()
-        expect(await readdir(directory)).not.toContain("xingchi-turn-limits.json")
+test("AGI 不学习轮次也不压缩历史", async () => {
+  await withDirectory(async directory => {
+    const sent = []
+    await withFetch(async (url, init) => {
+      expect(String(url)).toBe(`${SITES.agi.baseUrl}/responses`)
+      sent.push(JSON.parse(init.body))
+      return Response.json({ error: {
+        code: "session_turn_limit_exceeded", message: "当前会话已满 20 轮对话",
+      } }, { status: 400 })
+    }, async () => {
+      const plugin = await AGIPlugin({ directory }, { historyPacking: true })
+      const client = await plugin.auth.loader(async () => accounts.agi)
+      const response = await client.fetch(`${SITES.agi.baseUrl}/responses`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-6.1-sol", input: conversation(25),
+          store: true, previous_response_id: "old-response",
+        }),
       })
+      expect(response.status).toBe(400)
+      expect(sent.length).toBe(1)
+      expect(userCount(sent[0].input)).toBe(25)
+      expect(sent[0].store).toBe(false)
+      expect(sent[0].previous_response_id).toBeUndefined()
+      expect(await readdir(directory)).not.toContain("xingchi-turn-limits.json")
     })
-  }
+  })
+})
+
+test("KEY RUO 学习轮数并在超限后压缩历史", async () => {
+  await withDirectory(async directory => {
+    const sent = []
+    await withFetch(async (url, init) => {
+      expect(String(url)).toBe(`${SITES.keyruo.baseUrl}/responses`)
+      const body = JSON.parse(init.body)
+      sent.push(userCount(body.input))
+      if (userCount(body.input) > 10) return Response.json({ error: {
+        code: "session_turn_limit_exceeded", message: "当前会话已满 10 轮对话",
+      } }, { status: 400 })
+      return Response.json({ status: "completed", output: [] })
+    }, async () => {
+      const plugin = await KeyRuoPlugin({ directory })
+      const client = await plugin.auth.loader(async () => accounts.keyruo)
+      for (let round = 0; round < 2; round++) {
+        const response = await client.fetch(`${SITES.keyruo.baseUrl}/responses`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "gpt-6.1-sol", input: conversation(21) }),
+        })
+        expect(response.status).toBe(200)
+      }
+      expect(sent).toEqual([21, 6, 6])
+      expect(await readdir(directory)).toContain("xingchi-turn-limits.json")
+    })
+  })
 })
