@@ -14,8 +14,6 @@ export const SITES = Object.freeze({
     // max 推理的长回复偶尔在正文之后被上游中断；只对这一档整段缓冲，
     // 让失败保持零输出，路由组才能安全换成员。普通档位继续边读边转发。
     bufferStreams: "max",
-    // 星驰的账号池会把同一模型路由到不同上游，工具能力会变，需要实测。
-    toolProbe: true,
   }),
   chatflowsai: Object.freeze({
     id: "chatflowsai",

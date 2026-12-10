@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-xingchi",
-  "version": "0.12.5",
+  "version": "0.12.6",
   "description": "magpie provider plugin: 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 编程网关，支持登录、额度与每日签到",
   "type": "module",
   "main": "./index.mjs",
@@ -58,7 +58,8 @@
       "preserveMax": true,
       "bufferChatflowsStream": true,
       "codexAutoHandoff": false,
-      "codexAutoOpen": true
+      "codexAutoOpen": true,
+      "toolProbe": false
     }
   }
 }

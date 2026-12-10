@@ -1249,7 +1249,7 @@ for (const panelSession of [false, true]) {
       const auth = { type: "api", key }
       if (panelSession) auth.metadata = { accessToken: "jwt", primaryGroup: 3, groupKeys: { 6: key } }
       const models = await plugin.provider.models({ models: {} }, { auth })
-      expect(probed).toEqual(["vendor-model-v2"])
+      expect(probed).toEqual([])
       if (panelSession) {
         expect(savedAuth.metadata.modelGroups).toEqual(Object.fromEntries(cases.map(([id]) => [id, 6])))
         expect(savedAuth.metadata.groupKeys).toEqual({ 6: key })
@@ -1410,7 +1410,7 @@ test("单 key 的工具能力与宿主字段同步，缓存结果也保持一致
       }
       throw new Error(`Unexpected URL: ${url}`)
     }
-    const plugin = await XingchiPlugin({ client: {} }, {})
+    const plugin = await XingchiPlugin({ client: {} }, { toolProbe: true })
     const auth = { type: "api", key: "sk-test-capability-sync" }
     for (let i = 0; i < 2; i++) {
       const models = await plugin.provider.models({ models: {} }, { auth })
@@ -1437,7 +1437,7 @@ test("工具探测限流时保留能力，短时间内不重复探测", async ()
       }
       throw new Error(`Unexpected URL: ${url}`)
     }
-    const plugin = await XingchiPlugin({ client: {} }, {})
+    const plugin = await XingchiPlugin({ client: {} }, { toolProbe: true })
     const auth = { type: "api", key: "sk-test-capability-retry" }
     const first = await plugin.provider.models({ models: {} }, { auth })
     expect(first["test-tool-probe-retry"].tool_call).toBe(true)
@@ -1475,6 +1475,44 @@ test("非星驰站点默认不发送工具探测请求", async () => {
   }
 })
 
+test("真实请求遇到只支持 Chat Completions 时记住该模型不带工具", async () => {
+  const original = globalThis.fetch
+  let responses = 0
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [{ id: "runtime-tool-learn" }] })
+      }
+      if (String(url).endsWith("/responses")) {
+        responses++
+        return Response.json({ error: { message: "this account only supports Chat Completions" } }, { status: 400 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+    const plugin = await XingchiPlugin({ client: {} })
+    const auth = { type: "api", key: "sk-runtime-tool-learn" }
+    const before = await plugin.provider.models({ models: {} }, { auth })
+    expect(before["runtime-tool-learn"].tool_call).toBe(true)
+    expect(responses).toBe(0)
+
+    const client = await plugin.auth.loader(async () => auth)
+    const response = await client.fetch("https://api.xingchiapi.com/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "runtime-tool-learn", input: "hi", stream: false }),
+    })
+    expect(response.status).toBe(400)
+    expect(responses).toBe(1)
+
+    // 运行时学到的结果写进探测缓存，下一次模型清单直接标记不支持工具。
+    const after = await plugin.provider.models({ models: {} }, { auth })
+    expect(after["runtime-tool-learn"].tool_call).toBe(false)
+    expect(after["runtime-tool-learn"].capabilities.toolcall).toBe(false)
+    expect(responses).toBe(1)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("星驰工具探测结果写入磁盘，重建插件后不再重测", async () => {
   const original = globalThis.fetch
   const directory = await mkdtemp(join(tmpdir(), "xingchi-probe-cache-"))
@@ -1491,10 +1529,10 @@ test("星驰工具探测结果写入磁盘，重建插件后不再重测", async
       throw new Error(`Unexpected URL: ${url}`)
     }
     const auth = { type: "api", key: "sk-persist-tool-probe" }
-    const first = await XingchiPlugin({ directory })
+    const first = await XingchiPlugin({ directory }, { toolProbe: true })
     await first.provider.models({ models: {} }, { auth })
     expect(probes).toBe(1)
-    const second = await XingchiPlugin({ directory })
+    const second = await XingchiPlugin({ directory }, { toolProbe: true })
     const models = await second.provider.models({ models: {} }, { auth })
     expect(models["persist-tool-model"].tool_call).toBe(true)
     // 磁盘缓存命中，重建插件不再发探测请求。
@@ -1542,7 +1580,7 @@ test("同名模型选择主分组，工具能力只探测所选分组并缓存",
       }
       throw new Error(`Unexpected URL: ${url}`)
     }
-    const plugin = await XingchiPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const plugin = await XingchiPlugin({ client: { auth: { set: async () => {} } } }, { toolProbe: true })
     const auth = {
       type: "api",
       key: "sk-test-group-tools-31",

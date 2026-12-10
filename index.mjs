@@ -2060,6 +2060,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             let serialized
             let scope
             let modelScope
+            let requestModel = ""
+            let requestCredential = ""
             let encode
             let canPack = false
             let maxRequested = false
@@ -2122,6 +2124,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                     countResponsesModelTurns(parsed.input) > 0)
                   const url = input?.url ?? String(input)
                   const credential = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? headers.get("x-api-key")
+                  requestModel = String(parsed.model ?? "")
+                  requestCredential = String(credential ?? "")
                   if (conversationLimits && credential) {
                     scope = turnLimitScope(url, credential, parsed.model)
                     if (modelTurnLimits) {
@@ -2222,6 +2226,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 errorText ||= String(error?.error?.message ?? error?.message ?? peek ?? "").slice(0, 500)
                 const output = error?.response?.output ?? error?.output
                 outputStarted = Array.isArray(output) && output.length > 0
+              }
+              // 没有开启主动探测时，真实请求里的“只支持 Chat Completions”
+              // 也能说明该模型不能带工具；记下来，下次刷新模型清单时生效。
+              if (!toolProbeEnabled && requestModel && requestCredential &&
+                  /only supports chat completions|does not support (tool|function)|tool[_ ]?call[s]? (is |are )?not (supported|available)|tools? (is |are )?not (supported|available|allowed)/i.test(errorText)) {
+                await toolProbeStore.set(baseUrl, requestCredential, requestModel, false)
+                await toolProbeStore.flush()
               }
               // 缓冲流在零输出时中断：先在同一个账号上重试一次，别让 magpie
               // 把这次瞬时中断记成 502 并让账号休息。缓冲区里没有发出的内容，
@@ -2366,22 +2377,23 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               await groupStore.write(groupCache)
 
               // 各分组可能连接不同上游，同名模型也必须用各自的 key 探测。
-              if (toolProbeEnabled) {
-                await mapWithLimit(toolProbes, 4, async ({ id, key: pkey, entry }) => {
-                  const cached = await toolProbeStore.get(baseUrl, pkey, id)
-                  const value =
-                    cached !== undefined
-                      ? cached
-                      : await probeToolSupport(baseUrl, pkey, id, ua)
-                  if (value === null) {
-                    if (cached === undefined) await toolProbeStore.set(baseUrl, pkey, id, null)
-                    return
-                  }
-                  if (cached === undefined) await toolProbeStore.set(baseUrl, pkey, id, value)
-                  setToolSupport(entry, value)
-                })
-                await toolProbeStore.flush()
-              }
+              // 没开主动探测时仍读取已有/运行时学到的缓存结果。
+              await mapWithLimit(toolProbes, 4, async ({ id, key: pkey, entry }) => {
+                const cached = await toolProbeStore.get(baseUrl, pkey, id)
+                if (cached !== undefined) {
+                  if (cached !== null) setToolSupport(entry, cached)
+                  return
+                }
+                if (!toolProbeEnabled) return
+                const value = await probeToolSupport(baseUrl, pkey, id, ua)
+                if (value === null) {
+                  await toolProbeStore.set(baseUrl, pkey, id, null)
+                  return
+                }
+                await toolProbeStore.set(baseUrl, pkey, id, value)
+                setToolSupport(entry, value)
+              })
+              await toolProbeStore.flush()
 
               const modelGroups = Object.fromEntries(modelGroup)
               groupRoutes.set(key, { groupKeys, modelGroups })
@@ -2441,23 +2453,23 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
         // 逐个实测工具调用能力（缓存 6 小时）。探测失败就保持原值。
         // 探测是真请求，一次最多几个并发，别把网关打出限流。
-        if (toolProbeEnabled) {
-          await mapWithLimit(ids, 4, async (id) => {
-            const cached = await toolProbeStore.get(baseUrl, key, id)
-            if (cached !== undefined) {
-              if (cached !== null) setToolSupport(out[id], cached)
-              return
-            }
-            const probed = await probeToolSupport(baseUrl, key, id, ua)
-            if (probed === null) {
-              await toolProbeStore.set(baseUrl, key, id, null)
-              return
-            }
-            await toolProbeStore.set(baseUrl, key, id, probed)
-            setToolSupport(out[id], probed)
-          })
-          await toolProbeStore.flush()
-        }
+        // 没开主动探测时仍读取已有/运行时学到的缓存结果。
+        await mapWithLimit(ids, 4, async (id) => {
+          const cached = await toolProbeStore.get(baseUrl, key, id)
+          if (cached !== undefined) {
+            if (cached !== null) setToolSupport(out[id], cached)
+            return
+          }
+          if (!toolProbeEnabled) return
+          const probed = await probeToolSupport(baseUrl, key, id, ua)
+          if (probed === null) {
+            await toolProbeStore.set(baseUrl, key, id, null)
+            return
+          }
+          await toolProbeStore.set(baseUrl, key, id, probed)
+          setToolSupport(out[id], probed)
+        })
+        await toolProbeStore.flush()
 
         return out
       },
