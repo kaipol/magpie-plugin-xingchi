@@ -105,6 +105,24 @@ export const SITES = Object.freeze({
     conversationLimits: false,
     panelUsageAuthoritative: true,
   }),
+  agi: Object.freeze({
+    id: "agi",
+    name: "AGI",
+    baseUrl: "https://agi.zyxzy.top/v1",
+    panelSite: "https://agi.zyxzy.top",
+    // 只有供应商、余额与计费，没有签到活动；不启用轮次学习与历史封装。
+    conversationLimits: false,
+    panelUsageAuthoritative: true,
+  }),
+  keyruo: Object.freeze({
+    id: "keyruo",
+    name: "KEY RUO",
+    baseUrl: "https://api.keyruo.com/v1",
+    panelSite: "https://api.keyruo.com",
+    // 只有供应商、余额与计费，没有签到活动；不启用轮次学习与历史封装。
+    conversationLimits: false,
+    panelUsageAuthoritative: true,
+  }),
 })
 
 export function resolveSite(id = "xingchi") {

@@ -1,6 +1,6 @@
 # magpie-plugin-xingchi
 
-星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI 与 OpenMinds 编程网关的 magpie / OpenCode 供应商插件。
+星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 编程网关的 magpie / OpenCode 供应商插件。
 
 | 站点 | API 网关 | 账号面板 |
 | --- | --- | --- |
@@ -11,9 +11,11 @@
 | Apikey Casa（福利站） | <https://apikey.casa> | <https://apikey.casa> |
 | 轻享AI | <https://gogo.aiqingxiang.xyz> | <https://gogo.aiqingxiang.xyz> |
 | OpenMinds | <https://openminds.one> | <https://openminds.one> |
+| AGI | <https://agi.zyxzy.top> | <https://agi.zyxzy.top> |
+| KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
 
-七个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds 没有签到活动）；动态对话限制只用于需要的站点，
-Apifuli、Apikey Casa、轻享AI 与 OpenMinds 明确关闭轮次学习与历史封装。下面带日期的线上实测记录来自星驰，
+九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
+Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 明确关闭轮次学习与历史封装。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
@@ -23,7 +25,7 @@ Apifuli、Apikey Casa、轻享AI 与 OpenMinds 明确关闭轮次学习与历史
 
 ```sh
 magpie plugin add kaipol/magpie-plugin-xingchi      # 从 GitHub 装
-magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli / apikey-casa / qingxiang / openminds
+magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli / apikey-casa / qingxiang / openminds / agi / keyruo
 magpie provider test xingchi                       # 冒烟
 magpie quota                                       # 看额度
 ```
@@ -34,7 +36,7 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-xingchi
 ```
 
-插件向 Magpie 提供七个**独立供应商**，分别登录、分别保存账号：
+插件向 Magpie 提供九个**独立供应商**，分别登录、分别保存账号：
 
 | 供应商 | 登录命令 | 模型 id 前缀 |
 | --- | --- | --- |
@@ -45,16 +47,18 @@ magpie plugin add ./magpie-plugin-xingchi
 | `apikey-casa` | `magpie plugin login apikey-casa` | `apikey-casa/…` |
 | `qingxiang` | `magpie plugin login qingxiang` | `qingxiang/…` |
 | `openminds` | `magpie plugin login openminds` | `openminds/…` |
+| `agi` | `magpie plugin login agi` | `agi/…` |
+| `keyruo` | `magpie plugin login keyruo` | `keyruo/…` |
 
 每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
 分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
-Apifuli、Apikey Casa、轻享AI 与 OpenMinds 只适配签到/余额和常规供应商能力，
+Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 只适配签到/余额和常规供应商能力，
 **不使用对话轮次学习与历史封装**。
 
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
 
-`userAgent`、`historyPacking` 等通用选项作用于七个供应商。`baseUrl`、`panelBaseUrl`
+`userAgent`、`historyPacking` 等通用选项作用于九个供应商。`baseUrl`、`panelBaseUrl`
 只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
 
@@ -62,8 +66,8 @@ Apifuli、Apikey Casa、轻享AI 与 OpenMinds 只适配签到/余额和常规�
 `xingchi` 会按账号里的站点标记路由，无需重新登录；新账号请使用各自的供应商。
 
 动态轮次和模型回复预算继续按实际网关、key 和模型分别缓存，分组缓存也按站点隔离。
-ChatflowsAI、Apifuli、Apikey Casa、轻享AI 与 OpenMinds 不写这些观察值，请求始终带原始历史发送，
-也不做本地轮次拒绝。Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
+ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 不写这些观察值，
+请求始终带原始历史发送，也不做本地轮次拒绝。Codex 续接钩子会读取各供应商账号和实际模型分组的观察值。
 
 ## 三种登录方式
 
@@ -135,7 +139,7 @@ magpie plugin login chatflowsai  # ChatflowsAI 是另一个供应商
 
 插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie。同一供应商内不同邮箱
 会被存成不同账号，在供应商页和路由组里可以分别选、分别签到、分别看额度；
-同一供应商用同一个邮箱重复登录则是更新原账号。七个供应商之间账号完全独立，互不覆盖。
+同一供应商用同一个邮箱重复登录则是更新原账号。九个供应商之间账号完全独立，互不覆盖。
 
 ### 专属额度
 
@@ -180,11 +184,13 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | Apikey Casa | 同上 | 由面板返回；北京时间 0 点重置，签到奖励直接进入余额 |
 | 轻享AI | `GET /api/v1/check-in/status`、`POST /api/v1/check-in` | 由面板返回；北京时间 0 点重置，奖励与连续天数看状态 |
 | OpenMinds | 无签到活动 | 只接入供应商、余额与计费 |
+| AGI | 无签到活动 | 只接入供应商、余额与计费 |
+| KEY RUO | 无签到活动 | 只接入供应商、余额与计费 |
 
 所有有签到的站点（星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI）都会在额度刷新时
 顺带补签（北京时间每日一次，失败 30 分钟后再试），不需要依赖 magpie `settings.json` 里
 `pluginCheckins` 的默认值，也不需要手动打开供应商签到开关；已签过或站点未开放时不会重复领取。
-OpenMinds 没有签到活动，只显示余额与计费。
+OpenMinds、AGI 与 KEY RUO 没有签到活动，只显示余额与计费。
 
 星驰的接口返回：
 
@@ -328,7 +334,7 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
 
 #### 会话轮次限制
 
-本节只适用于启用该能力的供应商。**Apifuli、Apikey Casa、轻享AI 与 OpenMinds 不参与**：插件不读取也不写入它们的轮次观察值，
+本节只适用于启用该能力的供应商。**Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 不参与**：插件不读取也不写入它们的轮次观察值，
 不封装历史、不因超限重试，请求按原始历史发送（仍会做 `store`、`previous_response_id`
 和 system/developer 角色等协议改写）。
 
@@ -535,7 +541,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 1. 确认本机能运行 `node` 和支持 `app-server`、`Stop` 钩子的 `codex`。
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`
    （默认 `~/.codex/hooks.json`），保留已有钩子，并把脚本路径改成实际的绝对路径。示例的 `--all-projects`
-   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/`、`apifuli/`、`apikey-casa/`、`qingxiang/` 或 `openminds/` 模型的本机 Codex 会话，
+   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/`、`apifuli/`、`apikey-casa/`、`qingxiang/`、`openminds/`、`agi/` 或 `keyruo/` 模型的本机 Codex 会话，
    包括其他项目和 Git worktree。
    如需限制在单个目录，把 `--all-projects` 换成该目录的绝对路径。重新打开 Codex，并在钩子管理界面审核此命令。
 3. 在 Magpie 中保存 `codexAutoHandoff: true`。示例中的 `magpie` 模式会在每次运行时读取插件的已保存选项，
