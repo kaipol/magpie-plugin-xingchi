@@ -122,6 +122,36 @@ test("AGI 不学习轮次也不压缩历史", async () => {
   })
 })
 
+test("KEY RUO 按 105 轮上限提前压缩，并识别上游的模型轮数报错", async () => {
+  await withDirectory(async directory => {
+    const sent = []
+    await withFetch(async (url, init) => {
+      expect(String(url)).toBe(`${SITES.keyruo.baseUrl}/responses`)
+      const input = JSON.parse(init.body).input
+      const assistants = input.filter(item => item?.role === "assistant").length
+      sent.push(assistants)
+      if (assistants > 10) return Response.json({ error: {
+        code: "invalid_request_error",
+        message: "当前会话模型已回复 105 轮，达到上限。Codex 请输入 /compact 压缩上下文后继续，或输入 /new 新开会话。" +
+          "This conversation has reached 105 model turns. Run /compact to continue with a summarized context, or /new to start a new session.",
+      } }, { status: 400 })
+      return Response.json({ status: "completed", output: [] })
+    }, async () => {
+      const plugin = await KeyRuoPlugin({ directory })
+      const client = await plugin.auth.loader(async () => accounts.keyruo)
+      const response = await client.fetch(`${SITES.keyruo.baseUrl}/responses`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-6.1-sol", input: conversation(106) }),
+      })
+      expect(response.status).toBe(200)
+      // 首次按预设 105 - 5 = 100 轮打包；收到报错后再按学到的上限压缩重试。
+      expect(sent[0]).toBeLessThanOrEqual(100)
+      expect(sent.length).toBeGreaterThanOrEqual(2)
+      expect(sent.at(-1)).toBeLessThan(sent[0])
+    })
+  })
+})
+
 test("KEY RUO 学习轮数并在超限后压缩历史", async () => {
   await withDirectory(async directory => {
     const sent = []

@@ -1399,6 +1399,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   // ChatflowsAI 只按用户亲自输入计数；其他站点继续用原有的自适应模型轮数。
   const userTurnLimit = site.turnLimit?.unit === "user" ? site.turnLimit : undefined
   const modelTurnLimits = site.turnLimit?.modelActions !== false
+  // 站点已知的模型轮数上限：打包时用它兜底，并留 5 轮余量。
+  const presetModelTurns = site.turnLimit?.unit === "model" && isTurnLimit(site.turnLimit.max)
+    ? site.turnLimit.max : undefined
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
   const groupRoutes = new Map()
@@ -1989,8 +1992,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             const packingOptions = async () => {
               const learnedTurns = scope ? await turnLimits.get(scope) : undefined
               const maxTurns = isTurnLimit(learnedTurns) ? learnedTurns : userTurnLimit?.max
-              const maxModelTurns = modelTurnLimits && modelScope
+              const learnedModelTurns = modelTurnLimits && modelScope
                 ? await turnLimits.get(modelScope) : undefined
+              const presetBudget = isTurnLimit(presetModelTurns)
+                ? Math.max(0, presetModelTurns - 5) : undefined
+              const maxModelTurns = isTurnLimit(presetBudget)
+                ? (isTurnLimit(learnedModelTurns) ? Math.min(learnedModelTurns, presetBudget) : presetBudget)
+                : learnedModelTurns
               return {
                 historyPacking, maxTurns, maxModelTurns, preserveMax,
                 userInputOnly: userTurnLimit?.includeToolResults === false,

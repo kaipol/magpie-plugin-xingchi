@@ -119,7 +119,9 @@ export const SITES = Object.freeze({
     name: "KEY RUO",
     baseUrl: "https://api.keyruo.com/v1",
     panelSite: "https://api.keyruo.com",
-    // 没有签到活动；启用对话轮数学习与历史封装（上游报超限后自动学习并压缩）。
+    // 没有签到活动；上游按会话限制模型回复轮数（实测提示 105 轮）。
+    // 这里把已知上限交给打包器，提前压缩历史，留出 5 轮余量。
+    turnLimit: Object.freeze({ unit: "model", max: 105 }),
     panelUsageAuthoritative: true,
   }),
 })
