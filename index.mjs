@@ -939,9 +939,15 @@ async function probeToolSupport(baseUrl, key, model, ua) {
 // 探测结果按 (网关, key, 模型) 缓存，TTL 6 小时：账号池不会几分钟一变，
 // 没必要每次登录都重打一轮探测。结果同时写入磁盘，Magpie 或插件重启后
 // 仍能复用，避免每次刷新模型清单都向站点发一轮测试请求。
+// 没测出来（限流、5xx、网络问题）也短暂缓存，避免每次刷新都重试。
 const PROBE_TTL_MS = 6 * 60 * 60 * 1000
+const PROBE_MISS_TTL_MS = 30 * 60 * 1000
 const PROBE_FILE = "magpie-tool-probes.json"
 const probeStores = new Map()
+
+function probeAgeLimit(entry) {
+  return entry?.value === null ? PROBE_MISS_TTL_MS : PROBE_TTL_MS
+}
 
 function probeStore(directory) {
   const file = directory ? joinPath(directory, PROBE_FILE) : ""
@@ -966,8 +972,9 @@ function probeStore(directory) {
         if (data?.version === 1 && data.probes && typeof data.probes === "object") {
           const now = Date.now()
           for (const [id, entry] of Object.entries(data.probes)) {
-            if (typeof entry?.value === "boolean" && Number.isSafeInteger(entry.at) &&
-                now - entry.at <= PROBE_TTL_MS) {
+            const validValue = typeof entry?.value === "boolean" || entry?.value === null
+            if (validValue && Number.isSafeInteger(entry.at) &&
+                now - entry.at <= probeAgeLimit(entry)) {
               store.entries.set(id, entry)
             }
           }
@@ -982,7 +989,7 @@ function probeStore(directory) {
       const id = store.scope(baseUrl, key, model)
       const hit = entries.get(id)
       if (!hit) return undefined
-      if (Date.now() - hit.at > PROBE_TTL_MS) {
+      if (Date.now() - hit.at > probeAgeLimit(hit)) {
         entries.delete(id)
         store.dirty = true
         return undefined
@@ -990,7 +997,6 @@ function probeStore(directory) {
       return hit.value
     },
     async set(baseUrl, key, model, value) {
-      if (value === null) return
       const entries = await store.load()
       entries.set(store.scope(baseUrl, key, model), { value, at: Date.now() })
       store.dirty = true
@@ -2367,7 +2373,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                     cached !== undefined
                       ? cached
                       : await probeToolSupport(baseUrl, pkey, id, ua)
-                  if (value === null) return
+                  if (value === null) {
+                    if (cached === undefined) await toolProbeStore.set(baseUrl, pkey, id, null)
+                    return
+                  }
                   if (cached === undefined) await toolProbeStore.set(baseUrl, pkey, id, value)
                   setToolSupport(entry, value)
                 })
@@ -2436,11 +2445,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           await mapWithLimit(ids, 4, async (id) => {
             const cached = await toolProbeStore.get(baseUrl, key, id)
             if (cached !== undefined) {
-              setToolSupport(out[id], cached)
+              if (cached !== null) setToolSupport(out[id], cached)
               return
             }
             const probed = await probeToolSupport(baseUrl, key, id, ua)
-            if (probed === null) return
+            if (probed === null) {
+              await toolProbeStore.set(baseUrl, key, id, null)
+              return
+            }
             await toolProbeStore.set(baseUrl, key, id, probed)
             setToolSupport(out[id], probed)
           })

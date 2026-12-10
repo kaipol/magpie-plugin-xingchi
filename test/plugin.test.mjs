@@ -1423,7 +1423,7 @@ test("单 key 的工具能力与宿主字段同步，缓存结果也保持一致
   }
 })
 
-test("工具探测限流时保留能力并允许下次重试", async () => {
+test("工具探测限流时保留能力，短时间内不重复探测", async () => {
   const original = globalThis.fetch
   let probes = 0
   try {
@@ -1433,9 +1433,7 @@ test("工具探测限流时保留能力并允许下次重试", async () => {
       }
       if (String(url).endsWith("/responses")) {
         probes++
-        return probes === 1
-          ? Response.json({ error: { message: "Upstream rate limit exceeded" } }, { status: 429 })
-          : Response.json({ error: { message: "This account does not support tools" } }, { status: 400 })
+        return Response.json({ error: { message: "Upstream rate limit exceeded" } }, { status: 429 })
       }
       throw new Error(`Unexpected URL: ${url}`)
     }
@@ -1444,10 +1442,11 @@ test("工具探测限流时保留能力并允许下次重试", async () => {
     const first = await plugin.provider.models({ models: {} }, { auth })
     expect(first["test-tool-probe-retry"].tool_call).toBe(true)
     expect(first["test-tool-probe-retry"].capabilities.toolcall).toBe(true)
+    // 没测出来的结果短暂缓存，连续刷新模型清单不会反复打探测请求。
     const second = await plugin.provider.models({ models: {} }, { auth })
-    expect(second["test-tool-probe-retry"].tool_call).toBe(false)
-    expect(second["test-tool-probe-retry"].capabilities.toolcall).toBe(false)
-    expect(probes).toBe(2)
+    expect(second["test-tool-probe-retry"].tool_call).toBe(true)
+    expect(second["test-tool-probe-retry"].capabilities.toolcall).toBe(true)
+    expect(probes).toBe(1)
   } finally {
     globalThis.fetch = original
   }
