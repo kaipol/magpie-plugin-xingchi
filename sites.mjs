@@ -8,6 +8,9 @@ export const SITES = Object.freeze({
     checkin: Object.freeze({ style: "panel" }),
     // 额度刷新时顺带补签，不依赖 magpie 的 pluginCheckins 默认值。
     autoCheckin: true,
+    // 上游按会话限制模型回复轮数（实测 gpt-6.1-sol 分组为 100 轮）。
+    // 打包时预留 5 轮余量，提前压缩历史。
+    turnLimit: Object.freeze({ unit: "model", max: 100 }),
     // max 推理的长回复偶尔在正文之后被上游中断；只对这一档整段缓冲，
     // 让失败保持零输出，路由组才能安全换成员。普通档位继续边读边转发。
     bufferStreams: "max",

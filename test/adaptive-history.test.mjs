@@ -39,7 +39,7 @@ function reconstruct(input) {
 }
 
 async function loader(options = {}, account = auth, directory) {
-  const plugin = await XingchiPlugin({ client: {}, directory }, options)
+  const plugin = await XingchiPlugin({ client: {}, directory }, { presetTurnLimits: false, ...options })
   return await plugin.auth.loader(async () => account)
 }
 
@@ -342,7 +342,7 @@ test("账号、模型、实际 URL 和覆盖密钥不会借用其他通道的观
     sent.push({ key, model: body.model, users: userCount(body.input) })
     return userCount(body.input) > limit ? exceeded(limit) : Response.json({ output: [] })
   }, async () => {
-    const plugin = await XingchiPlugin({ client: {} }, {})
+    const plugin = await XingchiPlugin({ client: {} }, { presetTurnLimits: false })
     const first = await plugin.auth.loader(async () => auth)
     const second = await plugin.auth.loader(async () => ({ type: "api", key: "sk-other-account" }))
     expect((await send(first, 21)).status).toBe(200)
@@ -383,5 +383,31 @@ test("重新创建插件后使用磁盘观察值，已知上限无需再次失�
       expect((await send(await loader({}, auth, directory), 21)).status).toBe(200)
       expect(sent).toEqual([21, 16, 16])
     })
+  })
+})
+
+test("星驰的 100 轮预设会在发送前压缩，无需先失败一次", async () => {
+  const sent = []
+  await withFetch((_url, _init, body) => {
+    const modelTurns = input => input.filter(item => item?.role === "assistant" ||
+      item?.type === "function_call").length
+    sent.push(modelTurns(body.input))
+    return Response.json({ output: [] })
+  }, async () => {
+    const plugin = await XingchiPlugin({ client: {} }, {})
+    const client = await plugin.auth.loader(async () => auth)
+    const history = []
+    for (let turn = 1; turn <= 120; turn++) {
+      history.push({ role: "user", content: `Question ${turn}` })
+      history.push({ role: "assistant", content: `Answer ${turn}` })
+    }
+    const response = await client.fetch("https://api.xingchiapi.com/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", input: history, stream: false }),
+    })
+    expect(response.status).toBe(200)
+    expect(sent).toHaveLength(1)
+    // 预设 100，留 5 轮余量；历史冻结后原生模型动作远少于 100。
+    expect(sent[0]).toBeLessThanOrEqual(95)
   })
 })

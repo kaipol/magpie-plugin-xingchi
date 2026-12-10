@@ -1400,7 +1400,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   const userTurnLimit = site.turnLimit?.unit === "user" ? site.turnLimit : undefined
   const modelTurnLimits = site.turnLimit?.modelActions !== false
   // 站点已知的模型轮数上限：打包时用它兜底，并留 5 轮余量。
-  const presetModelTurns = site.turnLimit?.unit === "model" && isTurnLimit(site.turnLimit.max)
+  // 可用 presetTurnLimits=false 关掉，只依赖上游反馈动态学习。
+  const presetTurnLimits = options?.presetTurnLimits !== false
+  const presetModelTurns = presetTurnLimits && site.turnLimit?.unit === "model" && isTurnLimit(site.turnLimit.max)
     ? site.turnLimit.max : undefined
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
@@ -1994,11 +1996,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const maxTurns = isTurnLimit(learnedTurns) ? learnedTurns : userTurnLimit?.max
               const learnedModelTurns = modelTurnLimits && modelScope
                 ? await turnLimits.get(modelScope) : undefined
-              const presetBudget = isTurnLimit(presetModelTurns)
-                ? Math.max(0, presetModelTurns - 5) : undefined
-              const maxModelTurns = isTurnLimit(presetBudget)
-                ? (isTurnLimit(learnedModelTurns) ? Math.min(learnedModelTurns, presetBudget) : presetBudget)
-                : learnedModelTurns
+              const presetBudget = isTurnLimit(presetModelTurns) && presetModelTurns > 5
+                ? presetModelTurns - 5 : undefined
+              // 模型预算允许 0（全部收进归档）；已有的实时观察值优先，
+              // 没有观察值时才用站点预设兜底。
+              const learnedBudget = Number.isSafeInteger(learnedModelTurns) && learnedModelTurns >= 0
+                ? learnedModelTurns : undefined
+              const maxModelTurns = learnedBudget !== undefined ? learnedBudget : presetBudget
               return {
                 historyPacking, maxTurns, maxModelTurns, preserveMax,
                 userInputOnly: userTurnLimit?.includeToolResults === false,

@@ -21,7 +21,7 @@ async function withFetch(transport, check) {
 }
 
 async function client(options = {}) {
-  const plugin = await XingchiPlugin({ client: {} }, options)
+  const plugin = await XingchiPlugin({ client: {} }, { presetTurnLimits: false, ...options })
   return await plugin.auth.loader(async () => ({ type: "api", key: "sk-stream" }))
 }
 
