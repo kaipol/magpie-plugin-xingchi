@@ -937,27 +937,85 @@ async function probeToolSupport(baseUrl, key, model, ua) {
 }
 
 // 探测结果按 (网关, key, 模型) 缓存，TTL 6 小时：账号池不会几分钟一变，
-// 没必要每次登录都重打一轮探测。
+// 没必要每次登录都重打一轮探测。结果同时写入磁盘，Magpie 或插件重启后
+// 仍能复用，避免每次刷新模型清单都向站点发一轮测试请求。
 const PROBE_TTL_MS = 6 * 60 * 60 * 1000
-const probeCache = new Map()
+const PROBE_FILE = "magpie-tool-probes.json"
+const probeStores = new Map()
 
-function cacheKey(baseUrl, key, model) {
-  return `${baseUrl}\n${key}\n${model}`
-}
-
-function cachedProbe(baseUrl, key, model) {
-  const hit = probeCache.get(cacheKey(baseUrl, key, model))
-  if (!hit) return undefined
-  if (Date.now() - hit.at > PROBE_TTL_MS) {
-    probeCache.delete(cacheKey(baseUrl, key, model))
-    return undefined
+function probeStore(directory) {
+  const file = directory ? joinPath(directory, PROBE_FILE) : ""
+  const storeKey = file || "<memory>"
+  const existing = probeStores.get(storeKey)
+  if (existing) return existing
+  const store = {
+    file,
+    loaded: false,
+    entries: new Map(),
+    dirty: false,
+    writing: null,
+    scope(baseUrl, key, model) {
+      return createHash("sha256").update(`${baseUrl}\n${key}\n${model}`).digest("hex")
+    },
+    async load() {
+      if (store.loaded) return store.entries
+      store.loaded = true
+      if (!store.file) return store.entries
+      try {
+        const data = JSON.parse(await readFile(store.file, "utf8"))
+        if (data?.version === 1 && data.probes && typeof data.probes === "object") {
+          const now = Date.now()
+          for (const [id, entry] of Object.entries(data.probes)) {
+            if (typeof entry?.value === "boolean" && Number.isSafeInteger(entry.at) &&
+                now - entry.at <= PROBE_TTL_MS) {
+              store.entries.set(id, entry)
+            }
+          }
+        }
+      } catch {
+        // 没有缓存或内容损坏时按空缓存处理。
+      }
+      return store.entries
+    },
+    async get(baseUrl, key, model) {
+      const entries = await store.load()
+      const id = store.scope(baseUrl, key, model)
+      const hit = entries.get(id)
+      if (!hit) return undefined
+      if (Date.now() - hit.at > PROBE_TTL_MS) {
+        entries.delete(id)
+        store.dirty = true
+        return undefined
+      }
+      return hit.value
+    },
+    async set(baseUrl, key, model, value) {
+      if (value === null) return
+      const entries = await store.load()
+      entries.set(store.scope(baseUrl, key, model), { value, at: Date.now() })
+      store.dirty = true
+    },
+    async flush() {
+      if (!store.file || !store.dirty) return
+      if (store.writing) return store.writing
+      store.dirty = false
+      store.writing = (async () => {
+        try {
+          await writeFile(store.file, JSON.stringify({
+            version: 1,
+            probes: Object.fromEntries(store.entries),
+          }) + "\n", "utf8")
+        } catch {
+          // 写不了磁盘也不能影响模型列表。
+        } finally {
+          store.writing = null
+        }
+      })()
+      return store.writing
+    },
   }
-  return hit.value
-}
-
-function rememberProbe(baseUrl, key, model, value) {
-  if (value === null) return
-  probeCache.set(cacheKey(baseUrl, key, model), { at: Date.now(), value })
+  probeStores.set(storeKey, store)
+  return store
 }
 
 // 一次最多 limit 个并发。
@@ -1404,6 +1462,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   const presetTurnLimits = options?.presetTurnLimits !== false
   const presetModelTurns = presetTurnLimits && site.turnLimit?.unit === "model" && isTurnLimit(site.turnLimit.max)
     ? site.turnLimit.max : undefined
+  // 工具能力探测只对账号池会变的星驰默认开启；其他站点直接按支持工具处理，
+  // 避免刷新模型清单时向站点发出一批测试请求。可用 toolProbe 强制开关。
+  const toolProbeEnabled = options?.toolProbe === true
+    ? true
+    : options?.toolProbe === false
+      ? false
+      : site.toolProbe === true
+  const toolProbeStore = probeStore(magpieDir)
   const groupStore = createGroupStore(magpieDir, baseUrl, panelBase)
   let groupCache = null
   const groupRoutes = new Map()
@@ -2294,16 +2360,19 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               await groupStore.write(groupCache)
 
               // 各分组可能连接不同上游，同名模型也必须用各自的 key 探测。
-              await mapWithLimit(toolProbes, 4, async ({ id, key: pkey, entry }) => {
-                const cached = cachedProbe(baseUrl, pkey, id)
-                const value =
-                  cached !== undefined
-                    ? cached
-                    : await probeToolSupport(baseUrl, pkey, id, ua)
-                if (value === null) return
-                if (cached === undefined) rememberProbe(baseUrl, pkey, id, value)
-                setToolSupport(entry, value)
-              })
+              if (toolProbeEnabled) {
+                await mapWithLimit(toolProbes, 4, async ({ id, key: pkey, entry }) => {
+                  const cached = await toolProbeStore.get(baseUrl, pkey, id)
+                  const value =
+                    cached !== undefined
+                      ? cached
+                      : await probeToolSupport(baseUrl, pkey, id, ua)
+                  if (value === null) return
+                  if (cached === undefined) await toolProbeStore.set(baseUrl, pkey, id, value)
+                  setToolSupport(entry, value)
+                })
+                await toolProbeStore.flush()
+              }
 
               const modelGroups = Object.fromEntries(modelGroup)
               groupRoutes.set(key, { groupKeys, modelGroups })
@@ -2363,17 +2432,20 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
         // 逐个实测工具调用能力（缓存 6 小时）。探测失败就保持原值。
         // 探测是真请求，一次最多几个并发，别把网关打出限流。
-        await mapWithLimit(ids, 4, async (id) => {
-          const cached = cachedProbe(baseUrl, key, id)
-          if (cached !== undefined) {
-            setToolSupport(out[id], cached)
-            return
-          }
-          const probed = await probeToolSupport(baseUrl, key, id, ua)
-          if (probed === null) return
-          rememberProbe(baseUrl, key, id, probed)
-          setToolSupport(out[id], probed)
-        })
+        if (toolProbeEnabled) {
+          await mapWithLimit(ids, 4, async (id) => {
+            const cached = await toolProbeStore.get(baseUrl, key, id)
+            if (cached !== undefined) {
+              setToolSupport(out[id], cached)
+              return
+            }
+            const probed = await probeToolSupport(baseUrl, key, id, ua)
+            if (probed === null) return
+            await toolProbeStore.set(baseUrl, key, id, probed)
+            setToolSupport(out[id], probed)
+          })
+          await toolProbeStore.flush()
+        }
 
         return out
       },

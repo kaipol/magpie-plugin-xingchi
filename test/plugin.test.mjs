@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AGIPlugin, ApikeyCasaPlugin, ApifuliPlugin, ChatflowsAIPlugin, KeyRuoPlugin, OmniAIPlugin, OpenMindsPlugin, QingxiangPlugin, _internal, XingchiPlugin } from "../index.mjs"
 import {
@@ -1448,6 +1450,63 @@ test("工具探测限流时保留能力并允许下次重试", async () => {
     expect(probes).toBe(2)
   } finally {
     globalThis.fetch = original
+  }
+})
+
+test("非星驰站点默认不发送工具探测请求", async () => {
+  const original = globalThis.fetch
+  const calls = []
+  try {
+    globalThis.fetch = async (url) => {
+      calls.push(new URL(String(url)).pathname)
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [{ id: "cf-model-a" }, { id: "cf-model-b" }] })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+    const plugin = await ChatflowsAIPlugin({}, {})
+    const models = await plugin.provider.models({ models: {} }, {
+      auth: { type: "api", key: "sk-no-tool-probe", metadata: { site: "chatflowsai" } },
+    })
+    expect(models["cf-model-a"].tool_call).toBe(true)
+    expect(models["cf-model-b"].tool_call).toBe(true)
+    expect(calls.some(path => path.endsWith("/responses"))).toBe(false)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("星驰工具探测结果写入磁盘，重建插件后不再重测", async () => {
+  const original = globalThis.fetch
+  const directory = await mkdtemp(join(tmpdir(), "xingchi-probe-cache-"))
+  let probes = 0
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/models")) {
+        return Response.json({ data: [{ id: "persist-tool-model" }] })
+      }
+      if (String(url).endsWith("/responses")) {
+        probes++
+        return Response.json({ status: "completed", output: [] })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+    const auth = { type: "api", key: "sk-persist-tool-probe" }
+    const first = await XingchiPlugin({ directory })
+    await first.provider.models({ models: {} }, { auth })
+    expect(probes).toBe(1)
+    const second = await XingchiPlugin({ directory })
+    const models = await second.provider.models({ models: {} }, { auth })
+    expect(models["persist-tool-model"].tool_call).toBe(true)
+    // 磁盘缓存命中，重建插件不再发探测请求。
+    expect(probes).toBe(1)
+    const files = await readdir(directory)
+    expect(files).toContain("magpie-tool-probes.json")
+    const cache = JSON.parse(await readFile(join(directory, "magpie-tool-probes.json"), "utf8"))
+    expect(Object.values(cache.probes)).toHaveLength(1)
+  } finally {
+    globalThis.fetch = original
+    await rm(directory, { recursive: true, force: true })
   }
 })
 

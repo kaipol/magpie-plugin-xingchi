@@ -118,7 +118,11 @@ test("网页登录、分组模型和工具探测使用所选站点，账号及�
     }, async () => {
       const logins = []
       for (const site of newSites) {
-        const plugin = await pluginFor(site, { directory, client: { auth: { set: async value => saved.push(value) } } })
+        const plugin = await pluginFor(
+          site,
+          { directory, client: { auth: { set: async value => saved.push(value) } } },
+          { toolProbe: true },
+        )
         expect(plugin.provider.id).toBe(site.id)
         const method = plugin.auth.methods.find(method => method.label.startsWith(`${site.name} 网页令牌`))
         const result = await method.authorize({ accessToken: `${site.id}-jwt`, apiKey: "fixture-shared-primary" })

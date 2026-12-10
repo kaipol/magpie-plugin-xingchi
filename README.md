@@ -537,6 +537,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 | --- | --- | --- |
 | `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
 | `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、KEY RUO 105，均留 5 轮余量）。设为 `false` 后只按上游报错动态学习。 |
+| `toolProbe` | 按站点 | 工具能力探测。默认只探测星驰；设为 `true` 探测所有站点，设为 `false` 全部关闭。探测结果缓存 6 小时并写入 `magpie-tool-probes.json`。 |
 | `bufferChatflowsStream` | `true` | ChatflowsAI 先读完整个回复再交给 magpie；星驰只对 max 推理档这样做。上游 200 后中断时保持零输出并返回可切换错误；代价是首字延迟到整段完成。关闭后全部恢复边读边转发，但已输出的中断无法再换供应商。 |
 | `codexAutoHandoff` | `false` | 通过下方的 Codex 钩子自动创建续接会话。 |
 | `codexAutoOpen` | `true` | 交接完成后在 Codex 桌面端打开新会话；仅在自动续接开启时作用。 |
@@ -590,7 +591,7 @@ OmniAI 在自定义签到页的 `/api/checkin` 下。两者都用网页登录的
   同一个 `gpt-6.1-sol`：某天带工具被拒（`requires Responses for tool calls;
   this account only supports Chat Completions`），另一天又正常。
 
-所以插件登录后**逐个实测**每个模型的工具能力：发一个带 `tools` 且
+所以插件只对**星驰**逐个实测每个模型的工具能力：发一个带 `tools` 且
 `tool_choice` 强制调用的小请求，按网关的回答分类：
 
 | 网关回答 | 判定 |
@@ -599,12 +600,17 @@ OmniAI 在自定义签到页的 `/api/checkin` 下。两者都用网页登录的
 | 明确说不支持工具（`only supports Chat Completions` 等） | 不支持，`tool_call: false` |
 | 限流 / 5xx / 模型不在池子里 / 网络问题 | **没测出来**，保留原值，不当成不支持 |
 
+其他站点默认不发这类探测请求，模型按支持工具处理（`tool_call: true`），
+避免刷新模型清单时在站点后台产生一批 `/v1/responses` 测试请求。需要时可以设置
+插件选项 `toolProbe: true` 对所有站点开启探测，或 `toolProbe: false` 连星驰也关闭。
+
 探测用 `tool_choice` 强制调用：只带 `tools` 而不强制时，模型可以走纯文本回答，
 网关的通道检查就不会触发（实测 `tool_choice: none` 在不支持工具的通道上也通过，
 会误判成支持）。
 
 探测结果按（网关, key, 模型）缓存 6 小时，最多 4 个并发——账号池不会几分钟一变，
-不必每次登录都重打一轮。
+不必每次登录都重打一轮。缓存同时写入 Magpie 配置目录的 `magpie-tool-probes.json`
+（key 只存 SHA-256 组合哈希），Magpie 或插件重启后继续复用，不会重新发一轮探测。
 同名模型在不同分组中使用各自的 key 分别探测，工具能力同时同步到宿主读取的能力字段。
 
 ### 5. 其他已验证事实
