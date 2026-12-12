@@ -1449,6 +1449,20 @@ function upstreamFailureResponse(status, message) {
   }, { status })
 }
 
+// 限轮数供应商在长会话上先在上游请求之前拦下，返回 502 零输出：
+// magpie 路由组会把它当成「这个成员失败了」直接换下一个（不限轮数）成员，
+// 不会再把同样的长历史发给限轮数上游去触发 session_turn_limit_exceeded。
+// 直接调单个限轮数供应商时，这条 502 会由上层显示为失败，用户可 /new 新开会话。
+function turnLimitRoutedAwayResponse(siteName, detail) {
+  return Response.json({
+    error: {
+      type: "upstream_error",
+      code: "turn_limit_routed_away",
+      message: `${siteName} 会话已达到模型回复轮数上限，为避免长会话报错已跳过本次请求${detail ? `（${detail}）` : ""}，请改用不限轮数的供应商或 /new 新开会话。`,
+    },
+  }, { status: 502 })
+}
+
 // 上游已完整读完，再原样交给 magpie。去掉 content-length/encoding：
 // fetch 已解压，继续保留会按压缩字节去解一份明文。
 function bufferedReplyResponse(fetched, buffered) {
@@ -1549,6 +1563,12 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   const presetTurnLimits = options?.presetTurnLimits !== false
   const presetModelTurns = presetTurnLimits && site.turnLimit?.unit === "model" && isTurnLimit(site.turnLimit.max)
     ? site.turnLimit.max : undefined
+  // 路由区分：conversationLimits 关闭的站点是不限轮数成员，长会话可直接进；
+  // 限轮数成员在长会话上先拦截成零输出 502，让路由组换到不限成员，
+  // 不再把长历史发给限轮数上游触发 session_turn_limit_exceeded。
+  // 关闭对话限制的站点（conversationLimits:false）不受此拦截影响。
+  const turnLimitedSite = conversationLimits
+  const routeAwayLongSessions = options?.routeAwayLongSessions !== false
   // 工具能力探测只对账号池会变的星驰默认开启；其他站点直接按支持工具处理，
   // 避免刷新模型清单时向站点发出一批测试请求。可用 toolProbe 强制开关。
   const toolProbeEnabled = options?.toolProbe === true
@@ -2263,6 +2283,38 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               serialized = normalizeResponsesBody(originalText, await packingOptions())
               body = encode(serialized)
               replayable = true
+
+              // 路由区分（限轮数侧）：发往限轮数供应商的长会话在上游调用前就
+              // 零输出拦截成 502，让 magpie 路由组直接换到不限轮数成员；
+              // 不再把长历史实际发过去吃 session_turn_limit_exceeded。
+              // 判定口径：打包后仍超过有效预算（学习值优先预设），或原始历史
+              // 模型动作已达预设上限量级。手动 historyPacking 关闭时也拦截，
+              // 避免关掉打包后长会话直接撞限。不限轮数站点不进这里。
+              if (turnLimitedSite && routeAwayLongSessions && replayable && !multipart) {
+                try {
+                  const packed = JSON.parse(serialized).input
+                  const original = JSON.parse(originalText).input
+                  if (Array.isArray(packed) && Array.isArray(original)) {
+                    const limits = await packingOptions()
+                    const packedModels = countResponsesModelTurns(packed)
+                    const modelBudget = limits.maxModelTurns
+                    // 只在打包后仍超预算（或关掉打包且原文就超预算）时拦截；
+                    // 原文再长、但打包能压进预算的长会话照常发送，不误伤
+                    // 星驰/KEY RUO 预设打包的正常长会话。
+                    const overBudget = Number.isSafeInteger(modelBudget) && modelBudget >= 0 &&
+                      packedModels > modelBudget
+                    const userBudget = limits.maxTurns
+                    const packedUsers = countUserInputs(packed, { includeToolResults: !limits.userInputOnly })
+                    const overUserBudget = isTurnLimit(userBudget) && packedUsers > userBudget
+                    if (overBudget || overUserBudget) {
+                      const detail = overBudget
+                        ? `已打包 ${packedModels} 个模型动作，仍超过上限 ${modelBudget}`
+                        : `用户轮次 ${packedUsers}，超过上限 ${userBudget}`
+                      return turnLimitRoutedAwayResponse(site.name, detail)
+                    }
+                  }
+                } catch {}
+              }
             }
             if (!claudeRequest) headers.set("user-agent", pickUserAgent(headers.get("user-agent"), userAgent))
             // fetch 不会像 Authorization 一样自动从跨域重定向移除 x-api-key。
@@ -2393,6 +2445,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               }
               if (scope && feedback !== undefined) {
                 await rememberFeedback(feedback)
+                // 路由区分（限轮数侧）：打包重试没有成功、或打包已关闭时，
+                // 上游的轮次拒绝不原样抛 400——转成零输出 502，
+                // 路由组会换到不限轮数成员，而不是把轮次错误打到当前会话上。
+                if (turnLimitedSite && routeAwayLongSessions && !turnRetried && !outputStarted &&
+                    !historyPacking) {
+                  if (res.body) await res.body.cancel().catch(() => {})
+                  return turnLimitRoutedAwayResponse(site.name, "上游已拒绝本次会话的轮次")
+                }
                 if (historyPacking && !turnRetried && !outputStarted) {
                   const limits = await packingOptions()
                   const retry = normalizeResponsesBody(originalText, limits)
@@ -2408,6 +2468,12 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                     if (res.body) await res.body.cancel().catch(() => {})
                     continue
                   }
+                }
+                // 打包重试已用完（或打包后仍超预算）且仍被上游以轮次拒绝：
+                // 转成零输出 502，让路由组换到不限轮数成员。
+                if (turnLimitedSite && routeAwayLongSessions && !outputStarted) {
+                  if (res.body) await res.body.cancel().catch(() => {})
+                  return turnLimitRoutedAwayResponse(site.name, "上游已拒绝本次会话的轮次，打包后仍无法继续")
                 }
               }
               return res

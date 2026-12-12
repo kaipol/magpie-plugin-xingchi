@@ -169,7 +169,7 @@ test("模型预算到期后恢复原生历史，成功请求不永久锁住较�
   })
 })
 
-test("结构化模型上限可合并全部已完成模型历史，关闭合并时不重试", async () => {
+test("结构化模型上限可合并全部已完成模型历史，关闭合并时零输出转走不重试", async () => {
   const input = toolConversation(5)
   for (const enabled of [true, false]) {
     const sent = []
@@ -179,7 +179,10 @@ test("结构化模型上限可合并全部已完成模型历史，关闭合并�
         error: { code: "session_turn_limit_exceeded", max_model_turns: 1 },
       }, { status: 400 }) : Response.json({ status: "completed", output: [] })
     }, async () => {
-      expect((await send(await loader({ historyPacking: enabled }), input)).status).toBe(enabled ? 200 : 400)
+      const response = await send(await loader({ historyPacking: enabled }), input)
+      // 关闭打包时上游轮次拒绝转 502 零输出，让路由组换不限轮数成员。
+      expect(response.status).toBe(enabled ? 200 : 502)
+      if (!enabled) expect((await response.json()).error.code).toBe("turn_limit_routed_away")
       expect(sent).toHaveLength(enabled ? 2 : 1)
       if (enabled) expect(reconstruct(sent[1])).toEqual(input)
       else expect(sent[0]).toEqual(input)
@@ -289,7 +292,11 @@ test("连续变化只重试一次，但第二次错误仍会更新下一次请�
     return userCount(body.input) > 10 ? exceeded(10) : Response.json({ output: [] })
   }, async () => {
     const client = await loader()
-    expect((await send(client, 21)).status).toBe(400)
+    // 第二次拒绝已用完打包重试机会，转 502 零输出供路由组换成员；
+    // 更紧的上限 10 已被记住，下一条请求仍按 10 打包直接成功。
+    const first = await send(client, 21)
+    expect(first.status).toBe(502)
+    expect((await first.json()).error.code).toBe("turn_limit_routed_away")
     expect(sent).toEqual([21, 16])
     expect((await send(client, 21)).status).toBe(200)
     expect(sent).toEqual([21, 16, 6])
@@ -305,12 +312,46 @@ test("无法安全减少轮数及上限为 1 时保持原文，不重复发送�
     expect(body.input).toEqual(input)
     return exceeded(20)
   }, async () => {
-    expect((await send(await loader(), input)).status).toBe(400)
+    // 无法打包时不重复发送；上游轮次拒绝转 502 零输出供路由组换成员。
+    const response = await send(await loader(), input)
+    expect(response.status).toBe(502)
+    expect((await response.json()).error.code).toBe("turn_limit_routed_away")
     expect(calls).toBe(1)
   })
   calls = 0
   await withFetch(() => { calls++; return exceeded(1) }, async () => {
-    expect((await send(await loader(), 2)).status).toBe(400)
+    const response = await send(await loader(), 2)
+    expect(response.status).toBe(502)
+    expect((await response.json()).error.code).toBe("turn_limit_routed_away")
+    expect(calls).toBe(1)
+  })
+})
+
+test("路由区分：已知上限且无法打包压进预算时发送前零输出拦截，不调上游", async () => {
+  await withDirectory(async directory => {
+    const scope = turnLimitScope(base, auth.key, model)
+    await createTurnLimitCache(directory).remember(scope, 20)
+    const input = conversation(21)
+    input.splice(1, 0, { type: "function_call", call_id: "pending", name: "read", arguments: "{}" })
+    let calls = 0
+    await withFetch(() => { calls++; return Response.json({ output: [] }) }, async () => {
+      const response = await send(await loader({}, auth, directory), input)
+      expect(response.status).toBe(502)
+      const body = await response.json()
+      expect(body.error.code).toBe("turn_limit_routed_away")
+      expect(body.error.message).toContain("不限轮数")
+      expect(calls).toBe(0)
+    })
+  })
+})
+
+test("routeAwayLongSessions 关闭时上游轮次拒绝原样透传", async () => {
+  let calls = 0
+  await withFetch(() => { calls++; return exceeded(20) }, async () => {
+    const client = await loader({ historyPacking: false, routeAwayLongSessions: false })
+    const response = await send(client, 21)
+    expect(response.status).toBe(400)
+    expect((await response.json()).error.code).toBe("session_turn_limit_exceeded")
     expect(calls).toBe(1)
   })
 })
