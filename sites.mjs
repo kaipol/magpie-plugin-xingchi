@@ -111,8 +111,8 @@ export const SITES = Object.freeze({
   agi: Object.freeze({
     id: "agi",
     name: "AGI",
-    baseUrl: "https://agi.zyxzy.top/v1",
-    panelSite: "https://agi.zyxzy.top",
+    baseUrl: "https://api.duduplus.cv/v1",
+    panelSite: "https://api.duduplus.cv",
     // 只有供应商、余额与计费，没有签到活动；不启用轮次学习与历史封装。
     conversationLimits: false,
     panelUsageAuthoritative: true,

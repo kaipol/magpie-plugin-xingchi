@@ -2545,7 +2545,7 @@ export const QingxiangPlugin = (input, options = {}) =>
 export const OpenMindsPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.openminds)
 
-// AGI（agi.zyxzy.top）：没有签到，不启用轮次学习与历史封装。
+// AGI（api.duduplus.cv）：没有签到，不启用轮次学习与历史封装。
 export const AGIPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.agi)
 

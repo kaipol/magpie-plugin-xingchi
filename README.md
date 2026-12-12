@@ -11,7 +11,7 @@
 | Apikey Casa（福利站） | <https://apikey.casa> | <https://apikey.casa> |
 | 轻享AI | <https://gogo.aiqingxiang.xyz> | <https://gogo.aiqingxiang.xyz> |
 | OpenMinds | <https://openminds.one> | <https://openminds.one> |
-| AGI | <https://agi.zyxzy.top> | <https://agi.zyxzy.top> |
+| AGI | <https://api.duduplus.cv> | <https://api.duduplus.cv> |
 | KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
 
 九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
