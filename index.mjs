@@ -243,16 +243,17 @@ async function panelApiRequest(panelBase, path, options = {}) {
 
 // 星驰用面板自带的 /user/checkin；ChatflowsAI/OmniAI 用自定义签到页的
 // /api/checkin 系列；Apifuli/Apikey Casa 用面板里的 /redeem/checkin；
-// 轻享AI 用新版 Sub2API 的 /check-in 系列。
+// 轻享AI 用新版 Sub2API 的 /check-in 系列；OpenMinds 用每日领取页
+// /custom/claim 背后的 /claim/api 系列。
 function checkinMode(site) {
   const style = site?.checkin?.style
-  return style === "custom" || style === "redeem" || style === "signin" ? style : "panel"
+  return style === "custom" || style === "redeem" || style === "signin" || style === "claim" ? style : "panel"
 }
 
 // 每个样式的签到状态接口：自定义页面挂在站点根下，其余挂在 /api/v1 下；
-// 兑换签到顺带查当月日历，新版签到直接读状态。
+// 兑换签到顺带查当月日历，新版签到与每日领取直接读状态。
 function checkinStatusPath(site, mode) {
-  if (mode === "custom" || mode === "signin") return site.checkin.statusPath
+  if (mode === "custom" || mode === "signin" || mode === "claim") return site.checkin.statusPath
   if (mode === "redeem") return `${site.checkin.statusPath}?month=${beijingMonth()}&page=1&page_size=1`
   return "/user/checkin"
 }
@@ -268,6 +269,37 @@ function nextBeijingMidnight(now = Date.now()) {
   const shifted = new Date(now + BEIJING_OFFSET_MS)
   shifted.setUTCHours(24, 0, 0, 0)
   return new Date(shifted.getTime() - BEIJING_OFFSET_MS).toISOString()
+}
+
+// OpenMinds 每日领取只在北京时间 23:59 窗口自动执行；manual checkin 不受此限。
+function beijingClock(now = Date.now()) {
+  const shifted = new Date(now + BEIJING_OFFSET_MS)
+  return {
+    day: shifted.toISOString().slice(0, 10),
+    minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
+  }
+}
+
+function claimWindowOpen(site, now = Date.now()) {
+  const at = site?.checkin?.claimAtBeijing
+  if (typeof at !== "string") return true
+  const match = /^(\d{1,2}):(\d{2})$/.exec(at.trim())
+  if (!match) return true
+  const target = Number(match[1]) * 60 + Number(match[2])
+  const { minutes } = beijingClock(now)
+  // 23:59 窗口持续到北京日结束（00:00 前），覆盖整点刷新的临界时刻。
+  return minutes >= target
+}
+
+function msUntilClaimWindow(site, now = Date.now()) {
+  const at = site?.checkin?.claimAtBeijing
+  if (typeof at !== "string") return 30 * 60 * 1000
+  const match = /^(\d{1,2}):(\d{2})$/.exec(at.trim())
+  if (!match) return 30 * 60 * 1000
+  const target = Number(match[1]) * 60 + Number(match[2])
+  const { minutes } = beijingClock(now)
+  if (minutes >= target) return 30 * 60 * 1000
+  return Math.max(60_000, (target - minutes) * 60 * 1000)
 }
 
 // Apifuli 的兑换/签到状态：reward 是人民币余额，连续天数在 consecutive_days。
@@ -311,6 +343,29 @@ function panelCheckinData(state) {
     enabled: status.enabled !== false,
     checkedIn: status.claimed_today === true,
     amount: Number.isFinite(amount) ? amount : undefined,
+  }
+}
+
+// OpenMinds 每日领取状态：GET /claim/api/status 直接返回（无 {code,data} 包装时
+// requestPanelUrl 把整段 JSON 当 data）；字段 claimed_today / available /
+// claimed_amount 与领取页一致。可领判断只看 enabled 且未领取且 available>=0.01。
+function claimCheckinData(state) {
+  const status = state?.data ?? {}
+  const available = Number(status.available)
+  const claimedAmount = Number(status.claimed_amount)
+  const amount = Number(status.target_usd)
+  return {
+    status,
+    enabled: status.enabled !== false,
+    checkedIn: status.claimed_today === true,
+    canClaim: status.enabled !== false && status.claimed_today !== true &&
+      Number.isFinite(available) && available >= 0.01,
+    amount: Number.isFinite(available) && available >= 0.01
+      ? available
+      : Number.isFinite(claimedAmount) && status.claimed_today === true
+        ? claimedAmount
+        : Number.isFinite(amount) ? amount : undefined,
+    until: nextBeijingMidnight(),
   }
 }
 
@@ -1161,17 +1216,23 @@ async function autoCheckinOnce(input, auth, panelBase, site, providerId, ua) {
   const key = apiKeyOf(auth)
   const token = String(panelTokenOf(auth) ?? "").trim()
   if (!key || !token) return
-  const day = new Date(Date.now() + BEIJING_OFFSET_MS).toISOString().slice(0, 10)
+  const day = beijingClock().day
   const cacheKey = `${site.id}:${key}`
   const cached = autoCheckinDays.get(cacheKey)
   if (cached?.day === day && (cached.done || cached.nextAt > Date.now())) return
   if (cached?.day === day && cached.running) return cached.running
+  // OpenMinds 每日领取只在 23:59 窗口自动执行；窗口外不调领取接口，
+  // 下次额度刷新到窗口开启时再试（手动 auth.checkin 不受此限）。
   const run = (async () => {
     let done = false
-    const nextAt = Date.now() + 30 * 60 * 1000
+    let nextAt = Date.now() + 30 * 60 * 1000
     try {
+      if (mode === "claim" && !claimWindowOpen(site)) {
+        nextAt = Date.now() + msUntilClaimWindow(site)
+        return
+      }
       const signal = AbortSignal.timeout(5000)
-      const read = (value) => mode === "custom"
+      const read = (value) => mode === "custom" || mode === "claim"
         ? panelApiRequest(panelBase, site.checkin.statusPath, { token: value, ua, signal })
         : panelRequest(panelBase, checkinStatusPath(site, mode), { token: value, ua, signal })
       const state = await read(token)
@@ -1183,6 +1244,7 @@ async function autoCheckinOnce(input, auth, panelBase, site, providerId, ua) {
         return
       }
       const summary = mode === "custom" ? customCheckinData(state)
+        : mode === "claim" ? claimCheckinData(state)
         : mode === "signin" ? signinCheckinData(state)
           : mode === "redeem" ? redeemCheckinData(state)
             : panelCheckinData(state)
@@ -1192,9 +1254,11 @@ async function autoCheckinOnce(input, auth, panelBase, site, providerId, ua) {
       }
       // 自定义签到页有「可签到时段」，不在时段内先不领，30 分钟后再看。
       if (mode === "custom" && !summary.canCheckin) return
+      // OpenMinds 余额已满（available<0.01）时不要空领，30 分钟后再看。
+      if (mode === "claim" && !summary.canClaim) return
       // 星驰的 checkin 预设只有样式，领取地址沿用面板默认路径。
       const claimPath = site.checkin.claimPath ?? "/user/checkin"
-      const claim = mode === "custom"
+      const claim = mode === "custom" || mode === "claim"
         ? await panelApiRequest(panelBase, claimPath, { method: "POST", token, ua, signal })
         : await panelRequest(panelBase, claimPath, { method: "POST", token, ua, signal })
       done = panelSucceeded(claim) || claim.status === 409 || claim.code === 409 ||
@@ -1220,7 +1284,7 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
   const signal = AbortSignal.timeout(3000)
   const mode = checkinMode(site)
   const read = (path, token) => panelRequest(panelBase, path, { token, ua, signal }).catch(() => null)
-  const readCheckin = (token) => mode === "custom"
+  const readCheckin = (token) => mode === "custom" || mode === "claim"
     ? panelApiRequest(panelBase, site.checkin.statusPath, { token, ua, signal }).catch(() => null)
     : read(checkinStatusPath(site, mode), token)
   let [checkin, profile] = await Promise.all([
@@ -1253,6 +1317,20 @@ async function readPanelUsageWindows(input, auth, panelBase, ua, site, providerI
               ? `今日可签到${summary.amount !== undefined ? ` · 奖励 ${summary.amount} 额度` : ""}`
               : "今日暂不可签到",
           ...(summary.until ? { resetsAt: summary.until } : {}),
+          aside: true,
+        })
+      }
+    } else if (mode === "claim") {
+      const summary = claimCheckinData(checkin)
+      if (summary.enabled) {
+        windows.push({
+          name: "每日签到",
+          display: summary.checkedIn
+            ? `今日已领取 · $${summary.amount !== undefined ? summary.amount : 0}`
+            : summary.canClaim
+              ? `今日可领取 · $${summary.amount !== undefined ? summary.amount : 0}（23:59 自动领）`
+              : "余额已满，暂不可领取",
+          resetsAt: summary.until,
           aside: true,
         })
       }
@@ -1319,6 +1397,9 @@ export const _internal = {
   resolveUserAgent,
   uaToken,
   probeToolSupport,
+  beijingClock,
+  claimWindowOpen,
+  msUntilClaimWindow,
   mapWithLimit,
   classifyCheckin,
   extractList,
@@ -1752,7 +1833,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         }
       },
       // 每日签到：星驰走面板的 /user/checkin，另外两个站点走自定义签到页的
-      // /api/checkin 系列；两者都用网页会话令牌鉴权。
+      // /api/checkin 系列；OpenMinds 走每日领取页 /claim/api；都用网页会话令牌鉴权。
       async checkin(getAuth) {
         const auth = await getAuth()
         if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
@@ -1760,7 +1841,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const ua = pickUserAgent(null, userAgent)
         const mode = checkinMode(site)
         const statusPath = checkinStatusPath(site, mode)
-        const readState = (token) => mode === "custom"
+        const readState = (token) => mode === "custom" || mode === "claim"
           ? panelApiRequest(panelBase, statusPath, { token, ua })
           : panelRequest(panelBase, statusPath, { token, ua })
         let token = String(panelTokenOf(auth) ?? "").trim()
@@ -1858,6 +1939,51 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           return {
             outcome: "failed",
             message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
+          }
+        }
+
+        if (mode === "claim") {
+          const summary = claimCheckinData(state)
+          if (!summary.enabled) {
+            return { outcome: "inactive", message: "站点当前没有开启每日领取" }
+          }
+          if (summary.checkedIn) {
+            return {
+              outcome: "done",
+              until: summary.until,
+              message: `今天已领取${summary.amount !== undefined ? `，到账 $${summary.amount}` : ""}`,
+            }
+          }
+          if (!summary.canClaim) {
+            return { outcome: "inactive", until: summary.until, message: "当前余额已满，暂无可领取额度" }
+          }
+
+          let claim
+          try {
+            claim = await panelApiRequest(panelBase, site.checkin.claimPath, { method: "POST", token, ua })
+          } catch (err) {
+            return { outcome: "failed", message: `领取失败：${String(err?.message ?? err)}` }
+          }
+          if (panelSucceeded(claim)) {
+            const credit = Number(claim.data?.amount ?? summary.amount)
+            return {
+              outcome: "claimed",
+              credit: Number.isFinite(credit) ? credit : undefined,
+              until: summary.until,
+              message: `领取成功，获得 $${Number.isFinite(credit) ? credit : 0} 额度`,
+            }
+          }
+          if (claim.status === 409 || claim.code === 409 ||
+              /already|已签到|已领取|已领取过|请先登录/i.test(String(claim.message ?? claim.reason ?? ""))) {
+            return {
+              outcome: "done",
+              until: summary.until,
+              message: "今天已经领取过了",
+            }
+          }
+          return {
+            outcome: "failed",
+            message: `领取失败：${claim.message ?? claim.data?.error ?? `HTTP ${claim.status}`}`,
           }
         }
 
@@ -2541,7 +2667,7 @@ export const ApikeyCasaPlugin = (input, options = {}) =>
 export const QingxiangPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.qingxiang)
 
-// OpenMinds：没有签到活动，只接入供应商、余额和计费能力。
+// OpenMinds：每日领取（/custom/claim），23:59 自动领取；不启用轮次学习与历史封装。
 export const OpenMindsPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.openminds)
 

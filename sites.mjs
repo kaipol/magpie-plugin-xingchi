@@ -104,7 +104,17 @@ export const SITES = Object.freeze({
     name: "OpenMinds",
     baseUrl: "https://openminds.one/v1",
     panelSite: "https://openminds.one",
-    // 该站没有每日签到活动，只接入供应商与余额能力。
+    // 每日领取页 /custom/claim 实际接口在 /claim/api 下：GET status 看
+    // claimed_today/available，POST daily 领取到账；自动领取只在北京时间
+    // 23:59 窗口内执行，避免白天把当天额度提前领空的误触发。
+    checkin: Object.freeze({
+      style: "claim",
+      statusPath: "/claim/api/status",
+      claimPath: "/claim/api/daily",
+      claimAtBeijing: "23:59",
+    }),
+    // 有每日领取：额度刷新时在 23:59 窗口内顺带补领。
+    autoCheckin: true,
     conversationLimits: false,
     panelUsageAuthoritative: true,
   }),

@@ -172,9 +172,9 @@ test("轻享AI 额度刷新时自动补签一次", async () => {
   })
 })
 
-test("OpenMinds 没有签到动作，只用面板计费和余额", async () => {
+test("OpenMinds 每日领取状态与用量展示（/claim/api）", async () => {
   const paths = []
-  await withFetch(async (url) => {
+  await withFetch(async (url, init) => {
     const target = new URL(String(url))
     expect(target.origin).toBe(new URL(openminds.baseUrl).origin)
     paths.push(target.pathname)
@@ -185,8 +185,9 @@ test("OpenMinds 没有签到动作，只用面板计费和余额", async () => {
       return json({ total_actual_cost: 34.63, today_actual_cost: 2.33, today_requests: 9, today_tokens: 2100 })
     }
     if (target.pathname === "/api/v1/user/profile") return json({ balance: 395.37 })
-    if (target.pathname === "/api/v1/user/checkin") {
-      return Response.json({ code: "NOT_FOUND", message: "404 page not found" }, { status: 404 })
+    if (target.pathname === "/claim/api/status") {
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer openminds-jwt")
+      return Response.json({ enabled: true, claimed_today: false, claimed_amount: 0, available: 12.5, target_usd: 20, balance: 7.5 })
     }
     throw new Error(`Unexpected request: ${url}`)
   }, async () => {
@@ -196,22 +197,97 @@ test("OpenMinds 没有签到动作，只用面板计费和余额", async () => {
     expect(usage.balance).toBe("395.37 USD")
     expect(usage.windows.find(item => item.name === "累计消费")?.display).toBe("34.63 USD")
     expect(usage.windows.find(item => item.name === "今日消费")?.display).toContain("2.33 USD")
-    expect(usage.windows.some(item => item.name === "每日签到")).toBe(false)
+    const checkin = usage.windows.find(item => item.name === "每日签到")
+    expect(checkin).toBeDefined()
+    expect(checkin.display).toContain("今日可领取")
+    expect(checkin.display).toContain("$12.5")
+    expect(checkin.display).toContain("23:59 自动领")
+    expect(checkin.resetsAt).toBe(nextBeijingMidnight())
     expect(paths.some(path => path.includes("/check-in"))).toBe(false)
   })
 })
 
-test("OpenMinds 签到接口返回未开放", async () => {
-  await withFetch(async (url) => {
+test("OpenMinds 手动领取调用 /claim/api/daily 并按到账金额返回", async () => {
+  const seen = []
+  await withFetch(async (url, init) => {
     const target = new URL(String(url))
-    if (target.pathname === "/api/v1/user/checkin") {
-      return Response.json({ message: "404 page not found" }, { status: 404 })
+    const method = init?.method ?? "GET"
+    seen.push(`${method} ${target.pathname}`)
+    if (target.pathname === "/claim/api/status") {
+      return Response.json({ enabled: true, claimed_today: false, claimed_amount: 0, available: 8, target_usd: 10, balance: 2 })
+    }
+    if (target.pathname === "/claim/api/daily" && method === "POST") {
+      return Response.json({ amount: 8 })
     }
     throw new Error(`Unexpected request: ${url}`)
   }, async () => {
     const plugin = await OpenMindsPlugin({})
-    const result = await plugin.auth.checkin(async () => openmindsAuth)
-    expect(result.outcome).toBe("inactive")
+    const claimed = await plugin.auth.checkin(async () => openmindsAuth)
+    expect(claimed.outcome).toBe("claimed")
+    expect(claimed.credit).toBe(8)
+    expect(claimed.until).toBe(nextBeijingMidnight())
+    expect(claimed.message).toContain("$8")
+    expect(seen).toEqual(["GET /claim/api/status", "POST /claim/api/daily"])
+  })
+})
+
+test("OpenMinds 今天已领取时手动 checkin 返回 done，不再调领取接口", async () => {
+  const seen = []
+  await withFetch(async (url, init) => {
+    const target = new URL(String(url))
+    seen.push(`${init?.method ?? "GET"} ${target.pathname}`)
+    if (target.pathname === "/claim/api/status") {
+      return Response.json({ enabled: true, claimed_today: true, claimed_amount: 10, available: 0, target_usd: 10, balance: 10 })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const plugin = await OpenMindsPlugin({})
+    const done = await plugin.auth.checkin(async () => openmindsAuth)
+    expect(done.outcome).toBe("done")
+    expect(done.until).toBe(nextBeijingMidnight())
+    expect(seen).toEqual(["GET /claim/api/status"])
+  })
+})
+
+test("OpenMinds 23:59 自动领取窗口：窗口外不领、窗口内才领", async () => {
+  const { _internal } = await import("../index.mjs")
+  const beijing = (hour, minute = 0) => Date.UTC(2026, 11, 12, hour - 8, minute, 0)
+  const site = { checkin: { claimAtBeijing: "23:59" } }
+  expect(_internal.claimWindowOpen(site, beijing(12))).toBe(false)
+  expect(_internal.claimWindowOpen(site, beijing(23, 58))).toBe(false)
+  expect(_internal.claimWindowOpen(site, beijing(23, 59))).toBe(true)
+  expect(_internal.claimWindowOpen(site, beijing(23, 59, 30))).toBe(true)
+  expect(_internal.claimWindowOpen(site, beijing(0, 0))).toBe(false)
+  expect(_internal.msUntilClaimWindow(site, beijing(12))).toBeGreaterThan(0)
+})
+
+test("OpenMinds 额度刷新不在 23:59 窗口时不自动领取", async () => {
+  // 默认运行时刻若恰在窗口内，此用例不适用；窗口判断本身由上一条覆盖。
+  const { _internal } = await import("../index.mjs")
+  if (_internal.claimWindowOpen(SITES.openminds)) return
+  const posts = []
+  await withFetch(async (url, init) => {
+    const target = new URL(String(url))
+    const method = init?.method ?? "GET"
+    if (target.pathname === "/v1/usage") {
+      return Response.json({ balance: 5, unit: "USD", usage: { today: {} }, daily_usage: [] })
+    }
+    if (target.pathname === "/api/v1/user/profile") return json({ balance: 5 })
+    if (target.pathname === "/api/v1/usage/dashboard/stats") return json({})
+    if (target.pathname === "/claim/api/status") {
+      return Response.json({ enabled: true, claimed_today: false, available: 8, target_usd: 10, balance: 2 })
+    }
+    if (target.pathname === "/claim/api/daily") {
+      posts.push(method)
+      return Response.json({ amount: 8 })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  }, async () => {
+    const auth = { type: "api", key: "openminds-auto-outside", panelToken: "openminds-auto-outside-jwt", metadata: { site: "openminds" } }
+    const plugin = await OpenMindsPlugin({})
+    await plugin.auth.usage(async () => auth)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(posts).toEqual([])
   })
 })
 

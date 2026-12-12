@@ -14,7 +14,7 @@
 | AGI | <https://api.duduplus.cv> | <https://api.duduplus.cv> |
 | KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
 
-九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
+九个站点共用 Responses 协议适配、余额读取与签到处理（AGI、KEY RUO 没有签到活动，OpenMinds 为每日领取）；动态对话限制只用于需要的站点，
 Apifuli、Apikey Casa、轻享AI、OpenMinds 与 AGI 关闭轮次学习与历史封装；KEY RUO 启用自适应的轮数学习与历史封装。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
@@ -183,14 +183,15 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | Apifuli | `GET/POST /api/v1/redeem/checkin` | 由面板返回；北京时间 0 点重置，连续签到逐日提高人民币余额 |
 | Apikey Casa | 同上 | 由面板返回；北京时间 0 点重置，签到奖励直接进入余额 |
 | 轻享AI | `GET /api/v1/check-in/status`、`POST /api/v1/check-in` | 由面板返回；北京时间 0 点重置，奖励与连续天数看状态 |
-| OpenMinds | 无签到活动 | 只接入供应商、余额与计费 |
+| OpenMinds | `GET /claim/api/status`、`POST /claim/api/daily` | 每日领取页 `/custom/claim` 的接口；北京时间 23:59 窗口自动领取，手动领取不受时段限制 |
 | AGI | 无签到活动 | 只接入供应商、余额与计费 |
 | KEY RUO | 无签到活动 | 只接入供应商、余额与计费 |
 
-所有有签到的站点（星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI）都会在额度刷新时
-顺带补签（北京时间每日一次，失败 30 分钟后再试），不需要依赖 magpie `settings.json` 里
+所有有签到的站点（星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI，以及 OpenMinds 每日领取）都会在额度刷新时
+顺带补签/领取（北京时间每日一次，失败 30 分钟后再试），不需要依赖 magpie `settings.json` 里
 `pluginCheckins` 的默认值，也不需要手动打开供应商签到开关；已签过或站点未开放时不会重复领取。
-OpenMinds、AGI 与 KEY RUO 没有签到活动，只显示余额与计费。
+OpenMinds 的自动领取只在北京时间 23:59 到当日结束的窗口内执行，窗口外额度刷新不会提前领取；
+手动 `auth.checkin` 不受时段限制。AGI 与 KEY RUO 没有签到活动，只显示余额与计费。
 
 星驰的接口返回：
 
@@ -224,6 +225,14 @@ Apifuli 与 Apikey Casa 的接口返回（Apikey Casa 没有 `consecutive_days` 
 | `GET /api/v1/check-in/status` | `{ enabled, checked_in_today, today_reward, current_streak, streak_broken, base_reward }` |
 | `POST /api/v1/check-in` | `{ code: 0, data: { already_checked_in, reward_amount, koi_win? } }` |
 | 重复领取 | `already_checked_in: true` 或 HTTP 409 |
+
+OpenMinds 每日领取（`/custom/claim` 页面背后的接口，直接返回 JSON、不带 `{code,data}` 包装）的返回：
+
+| 接口 | 返回 |
+| --- | --- |
+| `GET /claim/api/status` | `{ enabled, claimed_today, claimed_amount, available, target_usd, balance }` |
+| `POST /claim/api/daily` | `{ amount }` |
+| 未登录/已领取 | HTTP 401 `{ error: "请先登录" }`，或状态里 `claimed_today: true` |
 
 插件把结果映射成 magpie 的签到语义：
 
