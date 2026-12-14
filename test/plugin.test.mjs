@@ -517,7 +517,13 @@ test("profile 目录按平台落到 magpie 目录下", () => {
 })
 
 test("找不到浏览器时给出空串（交给上层报错）", () => {
-  expect(findBrowser("linux", {})).toBe("")
+  const env = {
+    XINGCHI_BROWSER: "",
+    PROGRAMFILES: "/__xingchi-test-no-program-files__",
+    "PROGRAMFILES(X86)": "/__xingchi-test-no-program-files-x86__",
+    LOCALAPPDATA: "/__xingchi-test-no-local-app-data__",
+  }
+  expect(findBrowser("win32", env)).toBe("")
 })
 
 test("轮询到 localStorage 里的面板会话", async () => {
