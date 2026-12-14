@@ -304,7 +304,7 @@ test("关闭封装时，明确的 HTTP 403 SSE UA 拒绝仍能回退一次", asy
     expect(await (await send(loader, 2)).text()).toBe(completed)
     expect(uas).toHaveLength(2)
     expect(uas[0]).toStartWith("claude-cli/")
-    expect(uas[1]).toStartWith("opencode/")
+    expect(uas[1]).toStartWith("codex_cli_rs/")
   })
 })
 

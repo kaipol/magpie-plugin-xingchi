@@ -54,6 +54,7 @@
     },
     "maxConcurrency": 4,
     "options": {
+      "provisionKeys": false,
       "historyPacking": true,
       "presetTurnLimits": true,
       "routeAwayLongSessions": true,

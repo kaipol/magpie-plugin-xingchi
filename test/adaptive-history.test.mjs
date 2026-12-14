@@ -363,15 +363,15 @@ test.each([true, false])("UA 回退与轮次重试分别只执行一次，UA 先
     const users = userCount(body.input)
     sent.push({ ua, users })
     const uaError = () => Response.json({ error: { code: "client_not_allowed" } }, { status: 403 })
-    if (uaFirst && !ua.startsWith("opencode/")) return uaError()
+    if (uaFirst && !ua.startsWith("codex_cli_rs/")) return uaError()
     if (users > 20) return exceeded(20)
-    if (!ua.startsWith("opencode/")) return uaError()
+    if (!ua.startsWith("codex_cli_rs/")) return uaError()
     return Response.json({ output: [] })
   }, async () => {
     expect((await send(await loader({ userAgent: "claude" }), 21)).status).toBe(200)
     expect(sent.map(item => item.users)).toEqual(uaFirst ? [21, 21, 16] : [21, 16, 16])
     expect(sent).toHaveLength(3)
-    expect(sent.at(-1).ua).toStartWith("opencode/")
+    expect(sent.at(-1).ua).toStartWith("codex_cli_rs/")
   })
 })
 

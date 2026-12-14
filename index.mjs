@@ -5,14 +5,14 @@
 //
 // 1) UA 白名单：网关按 User-Agent 的第一段（"/" 之前）判定客户端，只放行
 //    真实的编程客户端。实测规则：
-//      - 只看第一段，版本号不参与校验（opencode/任意版本都放行，zzz/ 拒绝）；
+//      - 插件按第一段选择身份，但站点还可能要求最低客户端版本；
 //      - 大小写不敏感（OPENCODE/1.0 与 opencode/1.0 都放行）；
 //      - 必须是 "<token>/..." 的形式，单独的 opencode 被拒。
 //    网关自报的支持列表（Codex、Kilo、Roo、Copilot、Grok 等）与实际放行集
-//    不一致——codex_cli_rs、kilo、roo、copilot、grok-cli 实测都被 403 拒绝。
+//    不一致。当前已验证的站点将 Codex CLI 身份作为默认回退。
 //    Bun 默认发 "Bun/x.y.z"，不在名单里，会被 client_not_allowed 拒绝。
 //    所以每次请求都要显式带一个放行的客户端 token；上游 agent 自带的 UA
-//    若已在名单里就保留，否则换成 UA_PRESETS 里的默认项。
+//    若已在名单里就保留，否则使用站点声明的默认 UA。
 //
 // 2) 协议：网关不支持 Responses 的 store / previous_response_id 链式
 //    （previous_response_id is not available for this user），并且会把
@@ -40,6 +40,7 @@ const BASE_URL = SITES.xingchi.baseUrl
 
 // 网关放行的客户端 token（UA 的 "<token>/" 位置，实测）。
 const ALLOWED_UA_TOKENS = new Set([
+  "codex_cli_rs",
   "claude-cli",
   "claude-code",
   "opencode",
@@ -59,10 +60,9 @@ const ALLOWED_UA_TOKENS = new Set([
   "roo-code",
 ])
 
-// 真实客户端的 User-Agent 预设：客户端名与版本格式都取自客户端本身
-// （版本号取各自 npm 上的当前版本）。
-// 供 options.userAgent 选择，也用作默认 UA。
+// 真实客户端的 User-Agent 预设。供 options.userAgent 选择，也供站点默认回退使用。
 const UA_PRESETS = {
+  codex: "codex_cli_rs/0.150.0 (Linux; x86_64)",
   opencode: "opencode/1.19.6",
   claude: "claude-cli/2.1.327 (external, cli)",
   cline: "Cline/3.0.74",
@@ -110,11 +110,22 @@ const CLAUDE_OPUS_MODELS = {
   "claude-opus-5-5": { name: "Claude Opus 5.5", context: 1000000, output: 128000, efforts: ["low", "medium", "high", "xhigh", "max"] },
 }
 
-function liveModelLimit(id) {
-  const spec = CLAUDE_OPUS_MODELS[id]
-  return spec
-    ? { context: spec.context, output: spec.output }
-    : { context: 128000, output: 32768 }
+// 未收录的模型只传上游明确给出的限制；max_tokens 不是上下文窗口。
+function liveModelLimit(row) {
+  const limit = {}
+  for (const [field, values] of [
+    ["context", [row.limit?.context, row.context_length, row.context_window]],
+    ["input", [row.limit?.input, row.max_input_tokens]],
+    ["output", [row.limit?.output, row.max_output_tokens]],
+  ]) {
+    for (const value of values) {
+      const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value
+      if (!Number.isSafeInteger(n) || n <= 0) continue
+      limit[field] = n
+      break
+    }
+  }
+  return Object.keys(limit).length ? limit : undefined
 }
 
 function isClaudeModel(id) {
@@ -181,6 +192,15 @@ function sameOriginAsBase(input, baseUrl) {
   } catch {
     return false
   }
+}
+
+function primaryKeyUnavailableResponse(site, hasGroupKeys = false) {
+  return Response.json({
+    error: {
+      code: "primary_key_unavailable",
+      message: `The primary API key for this ${site.name} account is unavailable. Refresh the model list or sign in again.`,
+    },
+  }, { status: 503, headers: { "X-Magpie-Sign-In": hasGroupKeys ? "kept" : "expired" } })
 }
 
 function panelUrl(panelBase, path) {
@@ -514,8 +534,15 @@ function createGroupStore(directory, baseUrl, panelBase) {
 async function listGroups(panelBase, token, ua) {
   try {
     const res = await panelRequest(panelBase, "/groups/available", { token, ua })
-    if (!panelSucceeded(res)) return []
-    return extractList(res.data)
+    if (!panelSucceeded(res)) return null
+    const rows = extractList(res.data, null)
+    if (!rows || rows.some((g) => {
+      if (!g || typeof g !== "object" || Array.isArray(g)) return true
+      if (typeof g.id !== "number" && typeof g.id !== "string") return true
+      const id = Number(g.id)
+      return !Number.isSafeInteger(id) || id < 1
+    })) return null
+    return rows
       .map((g) => ({
         id: Number(g?.id),
         name: typeof g?.name === "string" ? g.name : "",
@@ -526,7 +553,7 @@ async function listGroups(panelBase, token, ua) {
       }))
       .filter((g) => Number.isSafeInteger(g.id) && g.id > 0)
   } catch {
-    return []
+    return null
   }
 }
 
@@ -611,8 +638,8 @@ async function collectGroupKeys(panelBase, token, ua, primaryKey, provision = fa
   const groups = await listGroups(panelBase, token, ua)
   const groupKeys = {}
   const keyGroups = Object.create(null)
-  const keys = groups.length ? await listPanelKeys(panelBase, token, ua) : null
-  for (const g of keys ? groups : []) {
+  const keys = await listPanelKeys(panelBase, token, ua)
+  for (const g of keys && groups ? groups : []) {
     if (groupKeys[g.id]) continue
     const active = keys.filter((item) => Number(item.group_id) === g.id && isActiveKey(item))
     const existing = active.find((item) => item.key && item.key === primaryKey) ??
@@ -627,11 +654,25 @@ async function collectGroupKeys(panelBase, token, ua, primaryKey, provision = fa
       keyGroups[key] = g.id
     }
   }
-  return { groups, groupKeys, keyGroups }
+  const primary = keys?.find(item => item.key === primaryKey)
+  // 只有完整的明文列表才能证明主 key 缺失；脱敏字段或读取失败不是撤销证据。
+  const primaryKeyActive = primary
+    ? isActiveKey(primary) && Number(primary.group_id) > 0
+    : keys
+      ? keys.every(item => typeof item.key === "string" && item.key && !item.key.includes("*"))
+        ? false : undefined
+      : undefined
+  return {
+    groups,
+    groupKeys,
+    keyGroups,
+    primaryKeyActive,
+    keysAvailable: keys !== null,
+  }
 }
 
-function ensureGroupKeys(panelBase, token, ua, primaryKey) {
-  return withPanelKeyWrite(panelBase, () => collectGroupKeys(panelBase, token, ua, primaryKey, true))
+function ensureGroupKeys(panelBase, token, ua, primaryKey, provision = false) {
+  return withPanelKeyWrite(panelBase, () => collectGroupKeys(panelBase, token, ua, primaryKey, provision))
 }
 
 // 某个 key 能用的模型
@@ -677,9 +718,16 @@ function groupKeysOf(auth) {
 }
 
 // 把每组一把 key 记到账号里，loader 才知道请求该用哪把。
-async function saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId) {
+async function saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId, primaryKeyActive) {
   try {
-    const metadata = { ...(auth?.metadata ?? {}), groupKeys, primaryGroup: primary, modelGroups }
+    const metadata = {
+      ...(auth?.metadata ?? {}),
+      groupKeys,
+      primaryGroup: primary,
+      modelGroups,
+    }
+    if (primaryKeyActive === false) metadata.primaryKeyInvalid = true
+    else if (primaryKeyActive === true) metadata.primaryKeyInvalid = false
     await input?.client?.auth?.set?.({
       path: { id: providerId },
       body: { ...auth, metadata },
@@ -714,13 +762,8 @@ function stripModelMark(text, raw) {
   }
 }
 
-// 从面板会话里挑一把可用的 API key。
-//
-// 三步：
-//   1. 已有绑好分组的 key —— 直接用；
-//   2. 只有没绑分组的（多半是之前建的）—— 给它补上分组再���
-//   3. 一把都没有 —— 新建一把，并且必须带上 group_id。
-function resolvePanelApiKey(panelBase, token, ua) {
+// 优先复用已绑定分组的 key。只有显式允许时才补绑名为 magpie 的 key 或创建新 key。
+function resolvePanelApiKey(panelBase, token, ua, provision = false) {
   return withPanelKeyWrite(panelBase, async () => {
     const list = await listPanelKeys(panelBase, token, ua)
     if (!list) return ""
@@ -728,6 +771,8 @@ function resolvePanelApiKey(panelBase, token, ua) {
     const active = list.filter(isActiveKey)
     const usable = active.find((item) => Number(item.group_id) > 0 && typeof item.key === "string" && item.key)
     if (usable) return usable.key
+
+    if (!provision) return ""
 
     const groupId = await resolveGroupId(panelBase, token, ua)
     if (!groupId || active.some((item) => Number(item.group_id) === groupId)) return ""
@@ -804,8 +849,8 @@ function uaToken(ua) {
   return ua.slice(0, slash).trim().toLowerCase()
 }
 
-// options.userAgent 可以是预设名（opencode / claude / cline / cursor / omp /
-// pi / kilo / roo），也可以是完整的 UA 字符串（"claude-cli/2.1.327 (external, cli)"）。
+// options.userAgent 可以是预设名（codex / opencode / claude / cline / cursor /
+// omp / pi / kilo / roo），也可以是完整的 UA 字符串。
 function resolveUserAgent(option) {
   if (!option) return null
   const preset = UA_PRESETS[String(option).trim().toLowerCase()]
@@ -813,11 +858,15 @@ function resolveUserAgent(option) {
   return uaToken(option) ? String(option) : null
 }
 
-function pickUserAgent(current, override) {
+function pickUserAgent(current, override, fallback = DEFAULT_UA) {
   if (override && uaToken(override)) return override
   const token = uaToken(current)
+  // 受影响站点已拒绝旧 OpenCode；不能仅因 token 在名单里就继续发送旧版本。
+  const version = token === "opencode" && /^opencode\/(\d+)\.(\d+)(?:\.|\s|$)/i.exec(current)
+  if (fallback === UA_PRESETS.codex && version &&
+      (Number(version[1]) < 2 || (Number(version[1]) === 2 && Number(version[2]) < 4))) return fallback
   if (token && ALLOWED_UA_TOKENS.has(token)) return current
-  return DEFAULT_UA
+  return fallback
 }
 
 function itemText(item) {
@@ -1145,7 +1194,7 @@ async function persistPanelSession(input, auth, renewed, providerId) {
 }
 
 // 浏览器登录：起一个浏览器窗口，用户正常登录，插件用 CDP 取回面板令牌。
-async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
+async function browserAuthorize({ panelBase, userAgent, defaultUserAgent, loginSite, name, provision = false }) {
   const session = await openBrowserSession(`${loginSite}/login`, {
     targetPrefix: `${loginSite}/`,
   })
@@ -1161,15 +1210,15 @@ async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
         if (!found?.accessToken) {
           return { type: "failed", error: "登录超时了，请重新发起登录" }
         }
-        const ua = pickUserAgent(null, userAgent)
-        const key = await resolvePanelApiKey(panelBase, found.accessToken, ua)
+        const ua = pickUserAgent(null, userAgent, defaultUserAgent)
+        const key = await resolvePanelApiKey(panelBase, found.accessToken, ua, provision)
         if (!key) {
           return {
             type: "failed",
             error: "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key",
           }
         }
-        const { groupKeys, keyGroups } = await ensureGroupKeys(panelBase, found.accessToken, ua, key)
+        const { groupKeys, keyGroups } = await ensureGroupKeys(panelBase, found.accessToken, ua, key, provision)
         return {
           type: "success",
           access: key,
@@ -1574,11 +1623,13 @@ function isHourlyUserLimit(message, rule) {
 
 function createSitePlugin(input, options, site, turnLimits, providerId = site.id) {
   const magpieDir = String(input?.directory ?? input?.worktree ?? "").trim()
+  const allowKeyProvisioning = options?.provisionKeys === true
   const baseUrl = String(options?.baseUrl ?? site.baseUrl).replace(/\/+$/, "")
   const panelBase = String(options?.panelBaseUrl ?? panelBaseFrom(baseUrl)).replace(/\/+$/, "")
   const loginSite = options?.panelBaseUrl ? panelBase : site.panelSite
   // Responses 可选预设 UA；Claude 请求沿用真实客户端发送的 UA。
   const userAgent = resolveUserAgent(options?.userAgent)
+  const defaultUserAgent = UA_PRESETS[site.defaultUserAgent] ?? DEFAULT_UA
   // Apifuli 只适配签到与常规供应商能力，不做轮次学习与历史封装。
   const conversationLimits = site.conversationLimits !== false
   const historyPacking = conversationLimits && options?.historyPacking !== false
@@ -1633,7 +1684,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           type: "oauth",
           label: `${site.name} 浏览器登录${site.checkin ? "（可自动签到）" : ""}`,
           authorize: async () => {
-            const login = await browserAuthorize({ panelBase, userAgent, loginSite, name: site.name })
+            const login = await browserAuthorize({ panelBase, userAgent, defaultUserAgent, loginSite, name: site.name, provision: allowKeyProvisioning })
             return { ...login, callback: async () => siteAccount(await login.callback(), site) }
           },
         },
@@ -1680,7 +1731,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             const accessToken = parsed.accessToken
             const refreshToken = parsed.refreshToken || String(inputs?.refreshToken ?? "").trim()
             const explicitKey = String(inputs?.apiKey ?? "").trim()
-            const ua = pickUserAgent(null, userAgent)
+            const ua = pickUserAgent(null, userAgent, defaultUserAgent)
 
             if (!accessToken) {
               return { type: "failed", error: "缺少 access_token" }
@@ -1703,7 +1754,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
             let key = explicitKey
             if (!key) {
-              key = await resolvePanelApiKey(panelBase, accessToken, ua)
+              key = await resolvePanelApiKey(panelBase, accessToken, ua, allowKeyProvisioning)
               if (!key) {
                 return {
                   type: "failed",
@@ -1712,7 +1763,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               }
             }
 
-            // 每个分组（渠道）各一把 key，这样模型清单能同时列出全部渠道。
+            // 收集可用的分组 key；默认跳过缺少 key 的渠道。
             let groupKeys = {}
             let primaryGroup = 0
             try {
@@ -1721,6 +1772,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 accessToken,
                 ua,
                 key,
+                allowKeyProvisioning,
               )
               groupKeys = gk
               primaryGroup = keyGroups[key] ?? 0
@@ -1766,7 +1818,11 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const auth = await getAuth()
         const key = apiKeyOf(auth)
         if (!key) return { error: "没有登录", windows: [] }
-        const ua = pickUserAgent(null, userAgent)
+        const ua = pickUserAgent(null, userAgent, defaultUserAgent)
+        const routing = groupRoutes.get(key) ?? auth?.metadata ?? {}
+        const primaryKeyInvalid = routing.primaryKeyInvalid === true
+        const hasGroupKeys = Object.keys(routing.groupKeys ?? {}).length > 0
+        const signIn = primaryKeyInvalid ? (hasGroupKeys ? "kept" : "expired") : undefined
         try {
           // 面板统计、面板余额/签到、网关余额同时读。网关慢或超时也不能
           // 把整个 usage 拖过 magpie 的 20 秒上限：面板有数据就照常显示。
@@ -1777,19 +1833,23 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           // 额度刷新时顺带补签；失败不影响额度读取。
           void autoCheckinOnce(input, auth, panelBase, site, providerId, ua)
           let u = {}
-          let gatewayError = ""
-          try {
-            const res = await fetch(`${baseUrl}/usage`, {
-              headers: { authorization: `Bearer ${key}`, "user-agent": ua },
-              signal: AbortSignal.timeout(9000),
-            })
-            if (res.ok) {
-              try { u = await res.json() } catch { gatewayError = `${site.name} returned invalid usage JSON` }
-            } else {
-              gatewayError = `${site.name} answered ${res.status}`
+          let gatewayError = primaryKeyInvalid
+            ? "主 API key 在面板中不存在或已禁用"
+            : ""
+          if (!primaryKeyInvalid) {
+            try {
+              const res = await fetch(`${baseUrl}/usage`, {
+                headers: { authorization: `Bearer ${key}`, "user-agent": ua },
+                signal: AbortSignal.timeout(9000),
+              })
+              if (res.ok) {
+                try { u = await res.json() } catch { gatewayError = `${site.name} returned invalid usage JSON` }
+              } else {
+                gatewayError = `${site.name} answered ${res.status}`
+              }
+            } catch (err) {
+              gatewayError = String(err?.message ?? err)
             }
-          } catch (err) {
-            gatewayError = String(err?.message ?? err)
           }
           const [panelStats, panel] = await Promise.all([panelStatsPromise, panelPromise])
           const windows = []
@@ -1871,10 +1931,20 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
 
           windows.push(...panel.windows)
 
+          if (primaryKeyInvalid && windows.length > 0) {
+            windows.push({
+              name: "主 API key",
+              display: hasGroupKeys
+                ? "主 key 已失效，仍可使用已有分组 key；请在面板恢复主 key 或重新登录"
+                : "主 key 已失效，请在面板恢复该 key 或重新登录",
+              aside: true,
+            })
+          }
           if (gatewayError && windows.length === 0) {
-            return { error: gatewayError, windows: [] }
+            return { error: gatewayError, ...(signIn ? { signIn } : {}), windows: [] }
           }
           const out = { plan: u?.planName ?? u?.mode ?? (gatewayError ? "钱包余额" : null), windows }
+          if (signIn) out.signIn = signIn
 
           // 顶层余额：magpie 记历史，账号卡片据此画走势图
           const shown = Number.isFinite(balance) ? balance : remaining
@@ -1891,7 +1961,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const auth = await getAuth()
         if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
 
-        const ua = pickUserAgent(null, userAgent)
+        const ua = pickUserAgent(null, userAgent, defaultUserAgent)
         const mode = checkinMode(site)
         const statusPath = checkinStatusPath(site, mode)
         const readState = (token) => mode === "custom" || mode === "claim" || mode === "perks"
@@ -2244,7 +2314,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const renewed = await refreshPanelSession(
           panelBase,
           refreshToken,
-          pickUserAgent(null, userAgent),
+          pickUserAgent(null, userAgent, defaultUserAgent),
         )
         if (!renewed) return {}
         return {
@@ -2264,6 +2334,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           async fetch(input, init) {
             const headers = new Headers(init?.headers ?? input?.headers)
             const credentialAllowed = sameOriginAsBase(input, baseUrl)
+            const currentAuth = await getAuth()
+            const currentKey = apiKeyOf(currentAuth)
+            const routing = groupRoutes.get(currentKey) ?? currentAuth?.metadata ?? {}
+            let routedGroupKey = ""
             if (credentialAllowed) {
               if (!headers.get("authorization") && !headers.has("x-api-key")) {
                 headers.set("authorization", `Bearer ${key}`)
@@ -2314,8 +2388,6 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const marked = modelInBody(text)
               if (marked) normalized = stripModelMark(normalized, marked.raw)
               if (credentialAllowed) {
-                const currentAuth = await getAuth()
-                const routing = groupRoutes.get(apiKeyOf(currentAuth)) ?? currentAuth?.metadata ?? {}
                 try {
                   const parsed = JSON.parse(normalized)
                   const group = marked?.group ?? routing.modelGroups?.[parsed?.model]
@@ -2324,6 +2396,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                     return Response.json({ error: { code: "group_key_unavailable", message: `The API key for this ${site.name} model group is unavailable. Refresh the model list or sign in again.` } }, { status: 503 })
                   }
                   if (groupKey) {
+                    routedGroupKey = groupKey
                     if (headers.has("x-api-key")) headers.set("x-api-key", groupKey)
                     if (headers.has("authorization")) headers.set("authorization", `Bearer ${groupKey}`)
                   }
@@ -2394,7 +2467,13 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 } catch {}
               }
             }
-            if (!claudeRequest) headers.set("user-agent", pickUserAgent(headers.get("user-agent"), userAgent))
+            // 分组映射可以继续使用现有 key，但不能再回落到已确认失效的主 key。
+            const sentKey = headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? headers.get("x-api-key")
+            if (credentialAllowed && routing.primaryKeyInvalid === true &&
+                (sentKey === currentKey || sentKey === key) && !routedGroupKey) {
+              return primaryKeyUnavailableResponse(site, Object.keys(routing.groupKeys ?? {}).length > 0)
+            }
+            if (!claudeRequest) headers.set("user-agent", pickUserAgent(headers.get("user-agent"), userAgent, defaultUserAgent))
             // fetch 不会像 Authorization 一样自动从跨域重定向移除 x-api-key。
             const redirect = headers.has("x-api-key") ? "manual" : init?.redirect
 
@@ -2445,7 +2524,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 : null
               const canFallbackUa = !claudeRequest &&
                 (fetched.status === 403 || buffered?.errorCode === "client_not_allowed") &&
-                replayable && !uaRetried && headers.get("user-agent") !== DEFAULT_UA
+                replayable && !uaRetried && headers.get("user-agent") !== defaultUserAgent
               const peekForMax = maxRequested && !maxRetried
               let inspected
               if (buffered) {
@@ -2469,7 +2548,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               let feedback = inspected.feedback
               let clientNotAllowed = inspected.errorCode === "client_not_allowed"
               let errorText = String(inspected.errorText ?? "")
-              let outputStarted = false
+              let outputStarted = buffered?.started === true
               if (!inspected.buffered && replayable && feedback === undefined &&
                   !res.headers.get("content-type")?.includes("text/event-stream") &&
                   (!res.ok || res.headers.get("content-type")?.includes("application/json"))) {
@@ -2504,7 +2583,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               }
               if (canFallbackUa && clientNotAllowed && !outputStarted) {
                 uaRetried = true
-                headers.set("user-agent", DEFAULT_UA)
+                headers.set("user-agent", defaultUserAgent)
                 if (res.body) await res.body.cancel().catch(() => {})
                 continue
               }
@@ -2566,14 +2645,51 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
       async models(provider, { auth } = {}) {
         const key = apiKeyOf(auth)
         if (!key) return provider.models
-        const ua = pickUserAgent(null, userAgent)
+        const ua = pickUserAgent(null, userAgent, defaultUserAgent)
         const token = String(panelTokenOf(auth) ?? "").trim()
 
         // 有面板会话：只用现有 key 列分组模型，刷新不向面板写入 key。
         // 模型 ID 保持上游原名，分组路由单独记在账号元数据里。
         if (token) {
           try {
-            const { groups, groupKeys, keyGroups } = await collectGroupKeys(panelBase, token, ua, key)
+            const { groups, groupKeys, keyGroups, primaryKeyActive, keysAvailable } = await collectGroupKeys(panelBase, token, ua, key)
+            const previous = groupRoutes.get(key) ?? auth?.metadata ?? {}
+            const primaryKeyInvalid = primaryKeyActive === undefined
+              ? previous.primaryKeyInvalid : !primaryKeyActive
+            // A failed snapshot is not an empty account. Keep the last known
+            // routes and model mapping, and do not fall back to the primary
+            // key: it may be the very credential that just disappeared.
+            if (groups === null || !keysAvailable) {
+              const preservedGroupKeys = previous.groupKeys ?? {}
+              const preservedModelGroups = previous.modelGroups ?? {}
+              const preservedPrimary = Number(previous.primaryGroup ?? auth?.metadata?.primaryGroup ?? 0) || 0
+              groupRoutes.set(key, {
+                ...previous,
+                groupKeys: preservedGroupKeys,
+                modelGroups: preservedModelGroups,
+                primaryKeyInvalid,
+              })
+              if (primaryKeyActive !== undefined) {
+                await saveGroupKeys(
+                  input,
+                  auth,
+                  preservedGroupKeys,
+                  preservedPrimary,
+                  preservedModelGroups,
+                  providerId,
+                  primaryKeyActive,
+                )
+              }
+              return provider.models
+            }
+            if (primaryKeyActive !== undefined) {
+              groupRoutes.set(key, { groupKeys, modelGroups: previous.modelGroups ?? {}, primaryKeyInvalid })
+            }
+            if (!Object.keys(groupKeys).length && primaryKeyActive !== undefined) {
+              groupRoutes.set(key, { groupKeys: {}, modelGroups: {}, primaryKeyInvalid })
+              await saveGroupKeys(input, auth, {}, 0, {}, providerId, primaryKeyActive)
+              if (primaryKeyInvalid) return {}
+            }
             if (Object.keys(groupKeys).length) {
               const savedPrimary = Number(auth?.metadata?.primaryGroup ?? 0)
               const primary = savedPrimary && (!groupKeys[savedPrimary] || groupKeys[savedPrimary] === key)
@@ -2626,7 +2742,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                       : {
                           id,
                           name: row.display_name ?? id,
-                          limit: liveModelLimit(id),
+                          limit: liveModelLimit(row),
                           reasoning: false,
                           tool_call: true,
                           modalities: { input: ["text"] },
@@ -2666,14 +2782,17 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               await toolProbeStore.flush()
 
               const modelGroups = Object.fromEntries(modelGroup)
-              groupRoutes.set(key, { groupKeys, modelGroups })
-              await saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId)
+              groupRoutes.set(key, { groupKeys, modelGroups, primaryKeyInvalid })
+              await saveGroupKeys(input, auth, groupKeys, primary, modelGroups, providerId, primaryKeyActive)
               return out
             }
           } catch {
             // 拿不到分组就退回原来那条路
           }
         }
+
+        // 读取失败不能让已确认失效的主 key 再次用于模型清单请求。
+        if ((groupRoutes.get(key) ?? auth?.metadata)?.primaryKeyInvalid === true) return provider.models
 
         // 没有面板会话的账号：它只有一把 key，只能用自己那把 key 能服务的模型，
         // 但分组的名字和倍率是站点级的，从缓存里取，名字照样带倍率。
@@ -2711,7 +2830,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               : {
                   id,
                   name: row.display_name ?? id,
-                  limit: liveModelLimit(id),
+                  limit: liveModelLimit(row),
                   reasoning: false,
                   tool_call: true,
                   modalities: { input: ["text"] },

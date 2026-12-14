@@ -60,9 +60,12 @@ Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 JarvisAI 只适配签到/
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
 
-`userAgent`、`historyPacking` 等通用选项作用于十个供应商。`baseUrl`、`panelBaseUrl`
-只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
+`userAgent`、`historyPacking` 等通用选项作用于十个供应商。`userAgent` 可以按插件包整体覆盖；
+Xingchi、KEY RUO 和 OmniAI 默认使用已验证的 Codex CLI 身份，其他站点默认仍使用 OpenCode
+身份。`baseUrl`、`panelBaseUrl` 只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
+
+网络出口由宿主及部署环境管理；本插件不提供代理配置。
 
 旧版本曾把三个站点合并在 `xingchi` 供应商下登录。那批账号仍可继续使用：
 `xingchi` 会按账号里的站点标记路由，无需重新登录；新账号请使用各自的供应商。
@@ -90,7 +93,7 @@ ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 JarvisAI �
 
 插件做的是：给浏览器开一个调试端口，用 CDP 读页面里的
 `localStorage.auth_token` / `refresh_token`，再拿这个会话去面板的
-`/api/v1/keys` 挑一把（或新建一把）API key 供网关用。整个过程不需要你的密码。
+`/api/v1/keys` 默认挑一把已有且已绑定分组的 API key 供网关用。整个过程不需要你的密码。
 
 每次登录都会创建全新的独立浏览器 profile，存放在以下目录的 `login-*` 子目录中：
 
@@ -123,12 +126,29 @@ Cloudflare Turnstile 挡着，程序化提交会被拒（`turnstile verification
  Please contact the administrator to assign it to a group.","type":"permission_error"}}
 ```
 
-浏览器登录时插件会自己处理这件事：
+默认情况下，插件只读取并复用已绑定分组的 key；不会创建 key，也不会改绑现有 key。
+浏览器登录或未填写 API key 的网页令牌登录找不到可用 key 时会提示失败，请先在面板配置。
+网页令牌登录也可手动指定主 key。此开关不删除旧 key，也不限制已有 key 的消费。
+
+显式设置 `provisionKeys: true` 后，浏览器／网页令牌登录可按以下顺序补齐 key（此选项作用于
+本插件包服务的全部站点）：
+
+```sh
+magpie plugin options magpie-plugin-xingchi '{"provisionKeys":true}'
+```
+
+`magpie plugin options` 会整体替换插件选项对象；如已设置其他选项，需在同一个 JSON 中一并保留。
 
 1. 先看面板里现有的 key，**只挑已经绑定分组的**；
 2. 没有的话，从 `/api/v1/groups/available` 取一个可用分组；
-3. 如果有一把插件自己建的（名字是 `magpie`）没绑分组，给它补上分组；
+3. 如果有一把名为 `magpie` 的启用中且未绑定分组的 key，尝试给它补上分组；
 4. 都没有就新建一把，**并且带上 `group_id`**。
+
+开启后，即使已指定主 key，登录也可能为其他缺少有效 key 的分组分别创建 key。
+无论是否开启，刷新模型清单都只复用已有 key；分页读取不完整时不创建或改绑。
+如果刷新发现主 key 已从完整的面板列表中消失，插件会保留仍能列出模型的分组 key，
+阻止无分组请求继续使用旧主 key，并在用量卡片提示修复。仍有分组 key 时不把整个账号标为失效；
+全部 key 均不可用时才向宿主标记账号失效。分组或 key 清单读取失败时保留上次路由，不把失败当空列表。
 
 ### 多账号
 
@@ -163,7 +183,7 @@ copy(JSON.stringify({
 
 把复制到的 JSON 整块粘进「网页 access_token」那一栏即可；`refresh_token` 会
 一并带出来（留空也能签，只是会话过期后要重新登录）。API key 那栏可以留空，
-插件会用会话去面板的 `/api/v1/keys` 里自动挑一把现成的，没有就建一把。
+插件会用会话从面板 `/api/v1/keys` 中选择现有的已绑定 key；默认不会创建或改绑。
 
 ```sh
 magpie plugin login xingchi   # 或 chatflowsai / omniai / apifuli / apikey-casa，选对应供应商的「网页令牌」
@@ -262,13 +282,15 @@ JarvisAI 福利签到（`/perks/` 页面背后的接口，同样直接返回 JSO
 
 ## 选 UA
 
-网关按 UA 第一段放行客户端，UA 就是「用哪个客户端身份访问网关」：
+网关按 UA 第一段放行客户端，UA 就是「用哪个客户端身份访问网关」。插件保留显式的
+`userAgent` 覆盖；没有覆盖时，Xingchi、KEY RUO 和 OmniAI 使用已验证的 Codex CLI 身份，
+其他站点使用 OpenCode 身份：
 
 ```sh
 magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude"}'
 ```
 
-可用预设：`opencode`（默认）、`claude`、`cline`、`cursor`、`omp`、`pi`、`kilo`、`roo`，
+可用预设：`codex`、`opencode`、`claude`、`cline`、`cursor`、`omp`、`pi`、`kilo`、`roo`，
 也可以直接给完整的 UA 字符串。不选时保留上游 agent 自带的 UA（若在白名单里）。
 详见下面的「User-Agent 白名单」。
 
@@ -282,9 +304,9 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude"}'
 - 大小写不敏感（`OPENCODE/1.0` 与 `opencode/1.0` 都放行）；
 - 必须是 `<token>/…` 的形式，单独的 `opencode` 被拒。
 
-实测放行的 token：
+实测放行的 token 至少包括：
 
-`claude-cli`、`claude-code`、`opencode`、`omp`、`pi`、`cline`、`cursor`、`trae`、
+`codex_cli_rs`、`claude-cli`、`claude-code`、`opencode`、`omp`、`pi`、`cline`、`cursor`、`trae`、
 `qoder`、`minis`、`zcode`、`hermes`、`hermes-agent`、`workbuddy`、
 `deepseek-harness`、`kilo-code`、`roo-code`
 
@@ -294,8 +316,8 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude"}'
 {"error":{"code":"client_not_allowed","message":"本站仅支持编程客户端使用：…"}}
 ```
 
-网关自报的支持列表（Codex、Kilo、Roo、Copilot、Grok）与实际放行集**不一致**：
-`codex_cli_rs`、`kilo`、`roo`、`copilot`、`grok-cli` 实测都被 403 拒绝。
+放行策略会随站点和时间变化；当前已验证的三个站点接受 Codex CLI 身份，其他站点仍可能
+要求不同的客户端版本。网关自报的 Kilo、Roo、Copilot、Grok 支持列表也不保证与当前策略一致。
 
 #### 选 UA
 
@@ -313,7 +335,8 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (e
 
 | 预设 | 实际发送的 UA |
 | --- | --- |
-| `opencode`（默认） | `opencode/1.19.6` |
+| `codex` | `codex_cli_rs/0.150.0 (Linux; x86_64)` |
+| `opencode` | `opencode/1.19.6` |
 | `claude` | `claude-cli/2.1.327 (external, cli)` |
 | `cline` | `Cline/3.0.74` |
 | `cursor` | `Cursor/1.0.3` |
@@ -322,15 +345,17 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (e
 | `kilo` | `kilo-code/7.8.27` |
 | `roo` | `Roo-Code/3.0.0` |
 
-每个预设的客户端名和版本号都取自该客户端自己（npm 上的当前版本 /
-客户端自己的 UA 构造代码），不是随手编的。
+预设是固定值，不会跟随本机客户端升级。站点可能要求最低客户端版本，请以站点公布的支持范围为准。
 
 不选时的行为：
 
 - 上游 agent 自带的 UA 若在白名单里就**原样保留**（例如 Claude Code 的
   `claude-cli/2.1.327 (external, cli)`），网关看到的仍是真实客户端；
-- 否则替换成默认的 `opencode/1.19.6`；
-- 若选中的 UA 被网关 403 拒绝（`client_not_allowed`），插件自动用默认 UA 重试一次。
+  但在默认 Codex 身份的三个站点，OpenCode 低于 2.4 时会改用站点默认身份，显式 `userAgent` 覆盖仍优先；
+- 否则使用该站点的默认身份：Xingchi、KEY RUO 和 OmniAI 为
+  `codex_cli_rs/0.150.0 (Linux; x86_64)`，其他站点为 `opencode/1.19.6`；
+- 若选中的 UA 被网关 403／`client_not_allowed` 拒绝，插件在请求可重放且没有已生成输出时，
+  使用该站点的默认身份最多重试一次。
 
 Claude 模型走 Anthropic Messages。星驰只放行系统提示里带 Claude Code 身份的 Claude 请求
 （实测与 UA、请求头无关），所以发往星驰的 Claude 请求如果没有带，插件会在 Messages 的
@@ -563,6 +588,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
+| `provisionKeys` | `false` | 允许浏览器或网页令牌登录时新建或补绑分组 key；对整个插件包生效。 |
 | `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
 | `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、KEY RUO 105，均留 5 轮余量）。设为 `false` 后只按上游报错动态学习。 |
 | `routeAwayLongSessions` | `true` | 路由区分：限轮数供应商上打包后仍超预算、或关打包撞限时，零输出 502 让路由组换不限轮数成员。设为 `false` 后恢复原样透传轮次错误。仅影响启用轮次限制的供应商。 |
@@ -662,8 +688,8 @@ Magpie 或插件重启后继续复用；同名模型在不同分组中使用各�
 所以「同时显示全部渠道」的做法是：
 
 1. 插件读面板的分组清单（`/api/v1/groups/available`），并查完现有 key 的所有分页。
-   刷新模型只复用已有 key，不在面板创建或改绑。只有浏览器或网页令牌登录时才补缺失的分组 key；
-   列表读取不完整时不会补建。新增渠道没有 key 时，需要重新登录或在面板手动配置；
+   默认只复用已有 key。新增渠道请在面板手动配置，或开启 `provisionKeys` 后重新用浏览器或网页令牌登录；
+   若主 key 已消失，刷新会保留仍可用的分组 key，并阻止无分组请求使用失效主 key；
 2. 每个分组的模型清单都用**那把 key** 去问网关；
 3. 模型 ID 保持上游原名，不加分组后缀。同名模型只显示一条：优先有余额的分组，
    同等条件下优先账号的主分组。显示名保留所选分组的倍率。
@@ -680,7 +706,9 @@ dedicated`），账号没有那笔余额时列出来也是 503，所以名字后
 ## 模型
 
 登录后插件拉网关的**实时清单**（`/v1/models`），只列出这个账号池现在真能用的文本模型；
-图片模型（`gpt-image-*`）过滤掉。
+图片模型（`gpt-image-*`）过滤掉。未收录的模型只传递站点明确给出的上下文、输入或输出上限，
+缺失的字段留空，不把 `max_tokens` 当作上下文窗口。Magpie 会保留这类模型，并把缺失的限制作为未知值处理，
+不会因为插件没有臆造默认窗口而隐藏模型。
 
 **全部 16 个静态兜底模型**的上下文/输出值已按上游目录 [`models.dev/api.json`](https://models.dev/api.json)（2026-11-20）同步。
 `gpt-5.6-*`、`gpt-6-sol/luna/astra`、`gpt-6.1-*`、`gpt-5.5`、`gpt-5.4` 为 1050000/128000；
@@ -756,6 +784,8 @@ Claude 的 `max` 始终保留，不受该开关影响。
 **额度查询超时。** 网关 `/v1/usage` 最多等 9 秒，面板统计、面板余额和签到状态并行读取。
 网关超时、断连或返回非 2xx 时，插件改用面板的 `dashboard/stats` 与 `/user/profile` 余额，
 仍然显示「累计消费」「今日消费」和「余额」，不再让整张卡片报 `The operation timed out`。
+如果主 API key 已从面板完整清单中消失，也会跳过对该 key 的网关用量请求，继续读取有效的面板会话数据，
+同时提示修复主 key；仍有分组 key 时保留账号，全部 key 不可用时才标记为需要重新登录。
 只有网关和面板都拿不到数据时才返回错误。
 
 **ChatflowsAI 整段缓冲与路由组切换。** Magpie 的路由组只在“还没有任何回复内容发给 agent”

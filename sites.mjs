@@ -2,6 +2,7 @@ export const SITES = Object.freeze({
   xingchi: Object.freeze({
     id: "xingchi",
     name: "Xingchi",
+    defaultUserAgent: "codex",
     baseUrl: "https://api.xingchiapi.com/v1",
     panelSite: "https://xingchiapi.com",
     // 面板自带签到接口：/api/v1/user/checkin，令牌同面板会话。
@@ -40,6 +41,7 @@ export const SITES = Object.freeze({
   omniai: Object.freeze({
     id: "omniai",
     name: "OmniAI",
+    defaultUserAgent: "codex",
     baseUrl: "https://sub.omniai.cc/v1",
     panelSite: "https://sub.omniai.cc",
     checkin: Object.freeze({
@@ -130,6 +132,7 @@ export const SITES = Object.freeze({
   keyruo: Object.freeze({
     id: "keyruo",
     name: "KEY RUO",
+    defaultUserAgent: "codex",
     baseUrl: "https://api.keyruo.com/v1",
     panelSite: "https://api.keyruo.com",
     // 没有签到活动；上游按会话限制模型回复轮数（实测提示 105 轮）。

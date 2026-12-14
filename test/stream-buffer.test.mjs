@@ -226,6 +226,30 @@ test("星驰 max 档的 200 流中断时零输出返回可切换错误", async (
   })
 })
 
+test("星驰 max 档收到客户端身份拒绝时回退到站点默认 UA", async () => {
+  const stream = event({ type: "error", error: { code: "client_not_allowed", message: "client version rejected" } })
+  const uas = []
+  await withFetch(async (_url, init) => {
+    uas.push(new Headers(init.headers).get("user-agent"))
+    if (uas.length === 1) {
+      return new Response(stream, { status: 403, headers: { "content-type": "text/event-stream" } })
+    }
+    return new Response(event({ type: "response.completed", response: { status: "completed", output: [] } }), {
+      status: 200, headers: { "content-type": "text/event-stream" },
+    })
+  }, async () => {
+    const plugin = await XingchiPlugin({}, { userAgent: "opencode" })
+    const client = await plugin.auth.loader(async () => ({ type: "api", key: "xingchi-ua-fallback" }))
+    const response = await client.fetch(`${xingchi.baseUrl}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", input: "hello", stream: true, reasoning: { effort: "max" } }),
+    })
+    expect(response.status).toBe(200)
+    expect(uas).toEqual(["opencode/1.19.6", "codex_cli_rs/0.150.0 (Linux; x86_64)"])
+  })
+})
+
 test("星驰非 max 档保持边读边转发", async () => {
   const stream = [
     event({ type: "response.created", response: { status: "in_progress" } }),
