@@ -300,7 +300,7 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude"}'
 
 网关按 UA 的**第一段**（`/` 之前）判定客户端。实测规则：
 
-- 只看第一段，版本号不参与校验（`opencode/任意版本` 都放行，`zzz/1.0` 被拒）；
+- 只看第一段判定客户端（`zzz/1.0` 被拒）；2026-12-14 起 Xingchi、KEY RUO 和 OmniAI 还**校验版本号**（Codex CLI ≥0.150、OpenCode ≥2.0「请升 2.4+」；2026-12-15 起 KEY RUO 对部分模型要求最新版），预设版本需跟随站点要求升级；
 - 大小写不敏感（`OPENCODE/1.0` 与 `opencode/1.0` 都放行）；
 - 必须是 `<token>/…` 的形式，单独的 `opencode` 被拒。
 
@@ -335,7 +335,7 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (e
 
 | 预设 | 实际发送的 UA |
 | --- | --- |
-| `codex` | `codex_cli_rs/0.150.0 (Linux; x86_64)` |
+| `codex` | `codex_cli_rs/0.177.4 (Linux; x86_64)` |
 | `opencode` | `opencode/1.19.6` |
 | `claude` | `claude-cli/2.1.327 (external, cli)` |
 | `cline` | `Cline/3.0.74` |
@@ -353,7 +353,7 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (e
   `claude-cli/2.1.327 (external, cli)`），网关看到的仍是真实客户端；
   但在默认 Codex 身份的三个站点，OpenCode 低于 2.4 时会改用站点默认身份，显式 `userAgent` 覆盖仍优先；
 - 否则使用该站点的默认身份：Xingchi、KEY RUO 和 OmniAI 为
-  `codex_cli_rs/0.150.0 (Linux; x86_64)`，其他站点为 `opencode/1.19.6`；
+  `codex_cli_rs/0.177.4 (Linux; x86_64)`，其他站点为 `opencode/1.19.6`；
 - 若选中的 UA 被网关 403／`client_not_allowed` 拒绝，插件在请求可重放且没有已生成输出时，
   使用该站点的默认身份最多重试一次。
 

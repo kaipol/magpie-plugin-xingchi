@@ -62,7 +62,7 @@ const ALLOWED_UA_TOKENS = new Set([
 
 // 真实客户端的 User-Agent 预设。供 options.userAgent 选择，也供站点默认回退使用。
 const UA_PRESETS = {
-  codex: "codex_cli_rs/0.150.0 (Linux; x86_64)",
+  codex: "codex_cli_rs/0.177.4 (Linux; x86_64)",
   opencode: "opencode/1.19.6",
   claude: "claude-cli/2.1.327 (external, cli)",
   cline: "Cline/3.0.74",

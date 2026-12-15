@@ -246,7 +246,7 @@ test("星驰 max 档收到客户端身份拒绝时回退到站点默认 UA", asy
       body: JSON.stringify({ model: "gpt-6.1-sol", input: "hello", stream: true, reasoning: { effort: "max" } }),
     })
     expect(response.status).toBe(200)
-    expect(uas).toEqual(["opencode/1.19.6", "codex_cli_rs/0.150.0 (Linux; x86_64)"])
+    expect(uas).toEqual(["opencode/1.19.6", "codex_cli_rs/0.177.4 (Linux; x86_64)"])
   })
 })
 
