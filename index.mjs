@@ -1971,8 +1971,9 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               unit,
               display: `${used.toFixed(2)} / ${limit.toFixed(2)} ${unit} · 剩余 ${(100 - pct).toFixed(1)}%`,
             })
-          } else if (site.id === "xingchi" && Number.isFinite(spent) && Number.isFinite(balance) && spent + balance > 0) {
-            // 星驰钱包制：额度 = 已用 /（余额+已用），与上游一致；其余站点仍只报累计消费。
+          } else if (Number.isFinite(spent) && Number.isFinite(balance) && spent + balance > 0) {
+            // 钱包制：额度 = 已用 /（余额+已用），与上游一致。此前限定 site.id === "xingchi"，
+            // 其余站点只报纯文本行，缺少 amount/limit，magpie 会判为「剩余额度未知」。
             const granted = balance + spent
             const pct = (spent / granted) * 100
             windows.push({
