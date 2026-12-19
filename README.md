@@ -1,5 +1,7 @@
 # magpie-plugin-xingchi
 
+> **已迁移**：本仓库停止维护，后续更新见新仓库 [kaipol/magpie-plugin-gateways](https://github.com/kaipol/magpie-plugin-gateways)（npm 包 `magpie-plugin-gateways`）。请在新仓库查看更新、提交 issue 与 PR。
+
 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 与 JarvisAI 编程网关的 magpie / OpenCode 供应商插件。
 
 | 站点 | API 网关 | 账号面板 |
