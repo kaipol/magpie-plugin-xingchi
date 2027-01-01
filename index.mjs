@@ -2408,6 +2408,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           apiKey: key,
           async fetch(input, init) {
             const headers = new Headers(init?.headers ?? input?.headers)
+            // Magpie adds x-magpie-* headers for the plugin only; never forward them to the vendor.
+            for (const name of [...headers.keys()]) {
+              if (name.toLowerCase().startsWith("x-magpie-")) headers.delete(name)
+            }
             const credentialAllowed = sameOriginAsBase(input, baseUrl)
             if (credentialAllowed) {
               if (!headers.get("authorization") && !headers.has("x-api-key")) {
