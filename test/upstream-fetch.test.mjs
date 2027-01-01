@@ -70,6 +70,32 @@ test("非指纹门的 403 原样返回，不重发", async () => {
   expect(seen.length).toBe(0)
 })
 
+test("命中过一次指纹门的 origin，后续请求直接走 node:https，不再白跑 403", async () => {
+  let fetchCalls = 0
+  const seen = []
+  await withServer((req, res) => {
+    seen.push(req.url)
+    res.writeHead(200, { "content-type": "text/plain" })
+    res.end("ok")
+  }, async (base) => {
+    const original = globalThis.fetch
+    globalThis.fetch = async () => {
+      fetchCalls += 1
+      return new Response(fingerprintBody, { status: 403, headers: { "content-type": "application/json" } })
+    }
+    try {
+      const first = await upstreamFetch(`${base}/v1/responses`, { method: "POST", body: "{}" })
+      expect(first.status).toBe(200)
+      const second = await upstreamFetch(`${base}/v1/responses`, { method: "POST", body: "{}" })
+      expect(second.status).toBe(200)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+  expect(fetchCalls).toBe(1)
+  expect(seen.length).toBe(2)
+})
+
 test("multipart 请求即使命中指纹门也不换传输", async () => {
   const seen = []
   await withServer((req, res) => {

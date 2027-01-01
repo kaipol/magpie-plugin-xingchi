@@ -96,15 +96,36 @@ async function isTlsFingerprintRejection(res) {
   }
 }
 
+// 已经被 TLS 指纹门挡过一次的 origin：后续请求直接走 node:https，
+// 省掉白跑一趟 403 的往返（实测每次约 0.8s）。
+const nodePreferredOrigins = new Set()
+
+function toUrl(input) {
+  try {
+    return new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url)
+  } catch {
+    return null
+  }
+}
+
 // 所有对外请求的入口：先照常走全局 fetch（宿主转发 / 测试 mock 都不受影响），
 // 只有被 TLS 指纹门挡回时，才在 Bun 下换 node:https 重发一次。
 export async function upstreamFetch(input, init) {
+  const url = toUrl(input)
+  if (isBunRuntime && url && nodePreferredOrigins.has(url.origin) && canUseNodeTransport(url, init)) {
+    try {
+      return await requestViaNode(input, init)
+    } catch {
+      // 直连失败时退回 fetch，让既有错误路径接住。
+    }
+  }
   const res = await fetch(input, init)
   if (!isBunRuntime || !(await isTlsFingerprintRejection(res))) return res
-  const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url)
-  if (!canUseNodeTransport(url, init)) return res
+  if (!url || !canUseNodeTransport(url, init)) return res
   try {
-    return await requestViaNode(input, init)
+    const retried = await requestViaNode(input, init)
+    nodePreferredOrigins.add(url.origin)
+    return retried
   } catch {
     // 兜底传输失败时退回原始 403，让上层按既有路径处理错误。
     return res
