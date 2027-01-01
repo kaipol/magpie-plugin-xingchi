@@ -1919,18 +1919,33 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           void autoCheckinOnce(input, auth, panelBase, site, providerId, ua, panelSignal)
           let u = {}
           let gatewayError = ""
-          try {
-            const res = await upstreamFetch(`${baseUrl}/usage`, {
-              headers: { authorization: `Bearer ${key}`, "user-agent": ua },
-              signal: gatewaySignal,
-            })
-            if (res.ok) {
-              try { u = await res.json() } catch { gatewayError = `${site.name} returned invalid usage JSON` }
-            } else {
+          // /usage 必须是仍有效的 key：主 key 被吊销时（401）改试账号里记着的
+          // 分组 key —— 分组 key 读的是同一账号的余额，只要有一把能用就行。
+          const usageKeys = [key]
+          for (const gk of Object.values(groupKeysOf(auth))) {
+            if (typeof gk === "string" && gk && !usageKeys.includes(gk)) usageKeys.push(gk)
+          }
+          for (const candidate of usageKeys) {
+            try {
+              const res = await upstreamFetch(`${baseUrl}/usage`, {
+                headers: { authorization: `Bearer ${candidate}`, "user-agent": ua },
+                signal: gatewaySignal,
+              })
+              if (res.ok) {
+                try {
+                  u = await res.json()
+                  gatewayError = ""
+                } catch {
+                  gatewayError = `${site.name} returned invalid usage JSON`
+                }
+                break
+              }
               gatewayError = `${site.name} answered ${res.status}`
+              if (res.status !== 401 && res.status !== 403) break
+            } catch (err) {
+              gatewayError = String(err?.message ?? err)
+              break
             }
-          } catch (err) {
-            gatewayError = String(err?.message ?? err)
           }
           const [panelStats, panel] = await Promise.all([panelStatsPromise, panelPromise])
           const windows = []

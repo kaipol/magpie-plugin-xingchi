@@ -928,6 +928,46 @@ test("usage 钩子认新版 /v1/usage：顶层余额 + 累计消费 + 今日消�
   }
 })
 
+test("usage 主 key 401 时改试分组 key（被吊销后仍能读到额度）", async () => {
+  const original = globalThis.fetch
+  try {
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.endsWith("/v1/usage")) {
+        const auth = String(init?.headers?.authorization ?? "")
+        seen.push(auth)
+        if (auth === "Bearer sk-dead") {
+          return new Response(JSON.stringify({ code: "INVALID_API_KEY" }), { status: 401 })
+        }
+        return new Response(
+          JSON.stringify({
+            balance: 100,
+            remaining: 100,
+            unit: "USD",
+            mode: "unrestricted",
+            planName: "钱包余额",
+            usage: { today: { actual_cost: 1, requests: 1, total_tokens: 10 }, total: { actual_cost: 10 } },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
+    }
+    const plugin = await XingchiPlugin({}, {})
+    const usage = await plugin.auth.usage(async () => ({
+      type: "api",
+      key: "sk-dead",
+      metadata: { accessToken: "jwt", groupKeys: { 3: "sk-group" } },
+    }))
+    expect(seen).toContain("Bearer sk-group")
+    expect(usage.balance).toBe("100.00 USD")
+    expect(usage.windows.find((w) => w.name === "额度")?.display).toContain("10.00 / 110.00 USD")
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("账号用量卡片显示各自的专属额度", async () => {
   const original = globalThis.fetch
   try {
