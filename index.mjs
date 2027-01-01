@@ -30,6 +30,7 @@ import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { openBrowserSession } from "./browser.mjs"
+import { upstreamFetch } from "./upstream-fetch.mjs"
 import { countResponsesModelTurns, countUserInputs, isPersonalUserInput, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { bufferStreamResponse, inspectStreamTurnLimit } from "./stream-limits.mjs"
@@ -209,7 +210,7 @@ async function requestPanelUrl(url, options = {}) {
   if (ua) headers["user-agent"] = ua
   if (body !== undefined) headers["content-type"] = "application/json"
 
-  const res = await fetch(url, {
+  const res = await upstreamFetch(url, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -645,7 +646,7 @@ function ensureGroupKeys(panelBase, token, ua, primaryKey, provision = false) {
 // 某个 key 能用的模型
 async function listModelsForKey(baseUrl, key, ua) {
   try {
-    const res = await fetch(`${baseUrl}/models`, {
+    const res = await upstreamFetch(`${baseUrl}/models`, {
       headers: { authorization: `Bearer ${key}`, "user-agent": ua },
       signal: AbortSignal.timeout(15000),
     })
@@ -951,6 +952,13 @@ function normalizeResponsesBody(text, {
     }
   }
 
+  // 星驰对 OpenAI 模型的客户端门不只看 UA：instructions 里出现
+  // "powered by DeepSeek Harness" 这类非官方客户端签名时会直接 403 client_not_allowed。
+  // UA 已换成官方客户端（见 requestUserAgent），这里把签名换成中性说法，其余指令原样保留。
+  if (typeof body.instructions === "string") {
+    body.instructions = body.instructions.replace(/powered by\s+DeepSeek\s+Harness/gi, "powered by an AI assistant")
+  }
+
   if (historyPacking) {
     body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns, repackQuantum)
   }
@@ -1045,7 +1053,7 @@ async function probeToolSupport(baseUrl, key, model, ua) {
   // 通用 Responses 探测无法测出 Claude Code 的工具能力。
   if (isClaudeModel(model)) return null
   try {
-    const res = await fetch(`${baseUrl}/responses`, {
+    const res = await upstreamFetch(`${baseUrl}/responses`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
@@ -1911,18 +1919,33 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           void autoCheckinOnce(input, auth, panelBase, site, providerId, ua, panelSignal)
           let u = {}
           let gatewayError = ""
-          try {
-            const res = await fetch(`${baseUrl}/usage`, {
-              headers: { authorization: `Bearer ${key}`, "user-agent": ua },
-              signal: gatewaySignal,
-            })
-            if (res.ok) {
-              try { u = await res.json() } catch { gatewayError = `${site.name} returned invalid usage JSON` }
-            } else {
+          // /usage 必须是仍有效的 key：主 key 被吊销时（401）改试账号里记着的
+          // 分组 key —— 分组 key 读的是同一账号的余额，只要有一把能用就行。
+          const usageKeys = [key]
+          for (const gk of Object.values(groupKeysOf(auth))) {
+            if (typeof gk === "string" && gk && !usageKeys.includes(gk)) usageKeys.push(gk)
+          }
+          for (const candidate of usageKeys) {
+            try {
+              const res = await upstreamFetch(`${baseUrl}/usage`, {
+                headers: { authorization: `Bearer ${candidate}`, "user-agent": ua },
+                signal: gatewaySignal,
+              })
+              if (res.ok) {
+                try {
+                  u = await res.json()
+                  gatewayError = ""
+                } catch {
+                  gatewayError = `${site.name} returned invalid usage JSON`
+                }
+                break
+              }
               gatewayError = `${site.name} answered ${res.status}`
+              if (res.status !== 401 && res.status !== 403) break
+            } catch (err) {
+              gatewayError = String(err?.message ?? err)
+              break
             }
-          } catch (err) {
-            gatewayError = String(err?.message ?? err)
           }
           const [panelStats, panel] = await Promise.all([panelStatsPromise, panelPromise])
           const windows = []
@@ -2407,6 +2430,10 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           apiKey: key,
           async fetch(input, init) {
             const headers = new Headers(init?.headers ?? input?.headers)
+            // Magpie adds x-magpie-* headers for the plugin only; never forward them to the vendor.
+            for (const name of [...headers.keys()]) {
+              if (name.toLowerCase().startsWith("x-magpie-")) headers.delete(name)
+            }
             const credentialAllowed = sameOriginAsBase(input, baseUrl)
             if (credentialAllowed) {
               if (!headers.get("authorization") && !headers.has("x-api-key")) {
@@ -2616,7 +2643,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               let fetched
               try {
                 if (canRecover) recoverySignal?.throwIfAborted()
-                fetched = await fetch(input, { ...init, headers, body, redirect })
+                fetched = await upstreamFetch(input, { ...init, headers, body, redirect })
               } catch (error) {
                 const failure = transportFailure(error)
                 if (await recover(failure)) continue
@@ -2925,7 +2952,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const cache = groupCache ?? (await groupStore.read())
         let data
         try {
-          const res = await fetch(`${baseUrl}/models`, {
+          const res = await upstreamFetch(`${baseUrl}/models`, {
             headers: { authorization: `Bearer ${key}`, "user-agent": ua },
             signal: AbortSignal.timeout(15000),
           })

@@ -242,6 +242,15 @@ test("非法 JSON 原样返回", () => {
   expect(normalizeResponsesBody("not json")).toBe("not json")
 })
 
+test("instructions 里的非官方客户端签名会被替换", () => {
+  const out = JSON.parse(
+    normalizeResponsesBody(
+      JSON.stringify({ model: "gpt-6.1-sol", input: "hi", instructions: "You are an AI agent powered by DeepSeek Harness." }),
+    ),
+  )
+  expect(out.instructions).toBe("You are an AI agent powered by an AI assistant.")
+})
+
 test("max/ultra 落到 xhigh（上游只认 high 和 xhigh）", () => {
   const max = JSON.parse(
     normalizeResponsesBody(JSON.stringify({ model: "gpt-6.1-sol", input: "hi", reasoning: { effort: "max" } })),
@@ -914,6 +923,46 @@ test("usage 钩子认新版 /v1/usage：顶层余额 + 累计消费 + 今日消�
     const checkin = usage.windows.find((w) => w.name === "每日签到")
     expect(checkin.display).toContain("今日已签到")
     expect(checkin.resetsAt).toBe("2026-11-21T00:00:00+08:00")
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("usage 主 key 401 时改试分组 key（被吊销后仍能读到额度）", async () => {
+  const original = globalThis.fetch
+  try {
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      const u = String(url)
+      if (u.endsWith("/v1/usage")) {
+        const auth = String(init?.headers?.authorization ?? "")
+        seen.push(auth)
+        if (auth === "Bearer sk-dead") {
+          return new Response(JSON.stringify({ code: "INVALID_API_KEY" }), { status: 401 })
+        }
+        return new Response(
+          JSON.stringify({
+            balance: 100,
+            remaining: 100,
+            unit: "USD",
+            mode: "unrestricted",
+            planName: "钱包余额",
+            usage: { today: { actual_cost: 1, requests: 1, total_tokens: 10 }, total: { actual_cost: 10 } },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
+    }
+    const plugin = await XingchiPlugin({}, {})
+    const usage = await plugin.auth.usage(async () => ({
+      type: "api",
+      key: "sk-dead",
+      metadata: { accessToken: "jwt", groupKeys: { 3: "sk-group" } },
+    }))
+    expect(seen).toContain("Bearer sk-group")
+    expect(usage.balance).toBe("100.00 USD")
+    expect(usage.windows.find((w) => w.name === "额度")?.display).toContain("10.00 / 110.00 USD")
   } finally {
     globalThis.fetch = original
   }

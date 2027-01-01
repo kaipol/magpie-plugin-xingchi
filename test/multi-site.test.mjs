@@ -85,6 +85,24 @@ test("跨站点目标不能携带账号凭据，即使目标也是支持的站�
   })
 })
 
+test("Magpie 内部 x-magpie-* 头不转发给上游供应商", async () => {
+  await withFetch(async (_url, init) => {
+    const headers = new Headers(init.headers)
+    for (const name of headers.keys()) expect(name.startsWith("x-magpie-")).toBe(false)
+    return json({})
+  }, async () => {
+    const plugin = await ChatflowsAIPlugin({})
+    const client = await plugin.auth.loader(async () => account(SITES.chatflowsai))
+    await client.fetch(`${client.baseURL}/responses`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-magpie-fallback": "1", "x-magpie-session": "s", "x-magpie-work-dir": "/tmp",
+      },
+      body: JSON.stringify({ model, input: "hello" }),
+    })
+  })
+})
 test("网页登录、分组模型和工具探测使用所选站点，账号及磁盘缓存互相隔离", async () => {
   await withDirectory(async directory => {
     const saved = []
