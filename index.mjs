@@ -30,6 +30,7 @@ import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { openBrowserSession } from "./browser.mjs"
+import { upstreamFetch } from "./upstream-fetch.mjs"
 import { countResponsesModelTurns, countUserInputs, isPersonalUserInput, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { bufferStreamResponse, inspectStreamTurnLimit } from "./stream-limits.mjs"
@@ -209,7 +210,7 @@ async function requestPanelUrl(url, options = {}) {
   if (ua) headers["user-agent"] = ua
   if (body !== undefined) headers["content-type"] = "application/json"
 
-  const res = await fetch(url, {
+  const res = await upstreamFetch(url, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -645,7 +646,7 @@ function ensureGroupKeys(panelBase, token, ua, primaryKey, provision = false) {
 // 某个 key 能用的模型
 async function listModelsForKey(baseUrl, key, ua) {
   try {
-    const res = await fetch(`${baseUrl}/models`, {
+    const res = await upstreamFetch(`${baseUrl}/models`, {
       headers: { authorization: `Bearer ${key}`, "user-agent": ua },
       signal: AbortSignal.timeout(15000),
     })
@@ -1045,7 +1046,7 @@ async function probeToolSupport(baseUrl, key, model, ua) {
   // 通用 Responses 探测无法测出 Claude Code 的工具能力。
   if (isClaudeModel(model)) return null
   try {
-    const res = await fetch(`${baseUrl}/responses`, {
+    const res = await upstreamFetch(`${baseUrl}/responses`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
@@ -1912,7 +1913,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           let u = {}
           let gatewayError = ""
           try {
-            const res = await fetch(`${baseUrl}/usage`, {
+            const res = await upstreamFetch(`${baseUrl}/usage`, {
               headers: { authorization: `Bearer ${key}`, "user-agent": ua },
               signal: gatewaySignal,
             })
@@ -2616,7 +2617,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               let fetched
               try {
                 if (canRecover) recoverySignal?.throwIfAborted()
-                fetched = await fetch(input, { ...init, headers, body, redirect })
+                fetched = await upstreamFetch(input, { ...init, headers, body, redirect })
               } catch (error) {
                 const failure = transportFailure(error)
                 if (await recover(failure)) continue
@@ -2925,7 +2926,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const cache = groupCache ?? (await groupStore.read())
         let data
         try {
-          const res = await fetch(`${baseUrl}/models`, {
+          const res = await upstreamFetch(`${baseUrl}/models`, {
             headers: { authorization: `Bearer ${key}`, "user-agent": ua },
             signal: AbortSignal.timeout(15000),
           })
