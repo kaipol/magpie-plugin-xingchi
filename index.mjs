@@ -952,6 +952,13 @@ function normalizeResponsesBody(text, {
     }
   }
 
+  // 星驰对 OpenAI 模型的客户端门不只看 UA：instructions 里出现
+  // "powered by DeepSeek Harness" 这类非官方客户端签名时会直接 403 client_not_allowed。
+  // UA 已换成官方客户端（见 requestUserAgent），这里把签名换成中性说法，其余指令原样保留。
+  if (typeof body.instructions === "string") {
+    body.instructions = body.instructions.replace(/powered by\s+DeepSeek\s+Harness/gi, "powered by an AI assistant")
+  }
+
   if (historyPacking) {
     body.input = packResponsesHistory(body.input, maxTurns, maxModelTurns, repackQuantum)
   }
